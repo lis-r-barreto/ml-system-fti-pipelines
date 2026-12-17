@@ -1,6 +1,6 @@
 # 0001-fti-pipeline-architecture-decision.md
 
-## Status: Accepted
+## Status: Superseded by [ADR 0006](0006-modular-monolith-fti-migration-architecture.md)
 
 ## Context
 We are migrating the existing ML pipelines in ml-system-pipelines to the FTI (Feature/Training/Inference) pipeline architecture as defined by Hopsworks. The current repositories (ml-system-feature-pipeline, ml-system-training-pipeline, ml-system-inference-pipeline) appear to already have FTI-style decomposition, but need to be formalized and connected via the shared data layer: the feature store (online store, offline store, and vector index / vector store) and the model registry.
@@ -40,3 +40,4 @@ Based on the user's requirements:
 - GLOSSARY.md: Domain terms definition
 - SPEC-FTI-MIGRATION.md: Migration specification and data-flow boundaries
 - Decision supports the migration to feature/migrate-fti-pipelines branch
+- [ADR 0006](0006-modular-monolith-fti-migration-architecture.md): Superseding decision adopting a modular monolith codebase with decoupled FTI runtimes

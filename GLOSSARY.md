@@ -70,4 +70,16 @@ Based on how the inference pipeline computes predictions, the system falls into 
 - **Model Lineage**: Immutable metadata (`ModelLineage`) linking a registered `ModelVersion` back to its offline `feature_group`, `feature_group_version`, training time window, and `hyperparameters`.
 - **Prediction Log**: Structured audit record (`PredictionLog`) emitted by the Inference Pipeline containing the prediction value, entity key, `model_name`, `model_version`, `ai_system_class`, `feature_group`, and timestamp.
 
+## Modular Monolith & Financial Platform Terms
+
+- **Modular Monolith (FTI Codebase)**: Single-repository topology (`src/fti_pipelines/{shared,feature,training,inference}`) where Feature, Training, and Inference code share a single `pyproject.toml` with isolated dependency extras (`[feature]`, `[train]`, `[serve]`, `[dev]`) and automated import-boundary enforcement, while executing as decoupled runtime containers communicating only via the Feature Store and Model Registry.
+- **Shared Module (`fti_pipelines.shared`)**: Foundational module housing domain contracts, Pandera validation, the `(store_type, domain)` registry, hexagonal ports (`FeatureStore`, `ModelRegistry`), storage adapters (`FeastFeatureStore`, `MlflowModelRegistry`, in-memory test adapters), unified `TabularPreprocessor`, and `governance`. Pipeline modules (`feature`, `training`, `inference`) may depend on `shared`, never on one another; `shared` never imports from any pipeline module.
+- **Financial Domain & Store Type (`(store_type, domain)`)**: Parameterization pairing a storage/freshness tier (`batch` offline vs. `real_time` online) with a financial ML use case (`credit`, `fraud`, `churn`) across Feature, Training, and Inference pipelines (e.g., `credit_risk_batch`, `fraud_batch`, `churn_batch`, `fraud_online`).
+- **Schema Hash (`schema_hash`)**: Deterministic SHA-256 digest of a Feature Group schema contract validated before Feature Store writes and propagated into Model Registry metadata to detect training-serving schema drift.
+- **Causal Aggregation (`t - 1`)**: Point-in-time rolling window aggregation (e.g., `1d`, `7d`, `30d`) computed strictly prior to the event timestamp (`t - 1`) to prevent temporal leakage across Feature, Training, and Inference pipelines.
+- **Tabular Preprocessor (`TabularPreprocessor`)**: Shared deterministic feature encoder/scaler in `fti_pipelines.shared` fit strictly on the training split during Training and persisted with the model artifact so Inference applies identical transformations without training-serving skew.
+- **Model Promotion Gate**: Automated validation check evaluated after training (quality metrics, ONNX export parity, value skew, and cohort fairness) that must pass before a model version is eligible for promotion in the Model Registry.
+- **Model Registry Alias**: Mutable lifecycle pointer in the Model Registry (`@challenger`, `@champion`, `@previous`) decoupled from immutable numeric model versions, enabling safe promotion and rollback for Inference.
+- **Prediction Sink**: Persistent audit target where Inference Pipelines emit structured `PredictionLog` / scored output records for monitoring, feedback, and downstream consumption.
+
 *Maintenance rule: Update this glossary inline whenever new domain terms or synonyms are resolved during implementation.*
