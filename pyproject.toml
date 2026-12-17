@@ -1,0 +1,15 @@
+[project]
+name = "ml-system-fti-pipelines"
+version = "0.1.0"
+description = "FTI (Feature, Training, Inference) ML pipeline architecture and connectors"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+strict = true
+warn_unused_configs = true
