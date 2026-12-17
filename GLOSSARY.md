@@ -24,7 +24,7 @@ A pipeline that takes feature data and a trained model as input and outputs **pr
 The shared data layer that stores feature data in three stores:
 - **Online store**: Row-oriented, low-latency access for inference pipelines and agents
 - **Offline store**: Columnar store for training models and batch inference
-- **Vector index**: Over embeddings for inference pipelines and agents
+- **Vector index** (also referred to as **vector store**): Over embeddings for inference pipelines and agents
 
 *Role: Holds feature data consumed/produced by all three FTI pipelines*
 
