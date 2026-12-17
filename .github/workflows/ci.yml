@@ -166,6 +166,13 @@ jobs:
         env:
           HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
         run: bash .github/scripts/validate_branch.sh "$HEAD_BRANCH"
+      - name: Ensure local GitFlow refs exist for workflow tests
+        run: |
+          for b in main develop feature/migrate-fti-pipelines; do
+            if ! git show-ref --verify --quiet "refs/heads/$b" && git show-ref --verify --quiet "refs/remotes/origin/$b"; then
+              git branch "$b" "origin/$b"
+            fi
+          done
       - name: Run ruff, mypy, import-linter, and pytest
         run: |
           set -euo pipefail
