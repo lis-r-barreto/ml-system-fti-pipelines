@@ -1,0 +1,100 @@
+name: GitFlow PR Promotion - Release Flow (Non-Deploying)
+
+on:
+  push:
+    branches:
+      - "develop"
+      - "release/v*"
+      - "main"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-promotion-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  develop-to-release:
+    name: "Open PR: develop -> release/vX.Y.Z (manual merge)"
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra dev"
+      - name: Compute SemVer and open or update develop -> release PR (auto-merge disabled)
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { runDevelopToRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_develop_to_release.cjs`);
+            await runDevelopToRelease({ github, core, context });
+
+  release-to-main:
+    name: "Open PR: release/vX.Y.Z -> main (manual merge)"
+    if: startsWith(github.ref, 'refs/heads/release/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra dev"
+      - name: Idempotently open or update release -> main PR (auto-merge disabled)
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "release-to-main" });
+
+  main-to-develop:
+    name: "Tag Release & Open Back-Merge PR: main -> develop (manual merge)"
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra dev"
+      - name: Create SemVer release tag and GitHub Release on main
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { tagMainRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/tag_release.cjs`);
+            await tagMainRelease({ github, core, context });
+      - name: Idempotently open or update main -> develop back-merge PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "main-to-develop" });
