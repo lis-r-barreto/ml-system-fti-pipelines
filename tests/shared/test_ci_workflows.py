@@ -1,0 +1,124 @@
+"""Tests verifying GitHub Actions workflow hardening, SHA pinning, and GitFlow scripts."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GITHUB_DIR = REPO_ROOT / ".github"
+SHA_PIN_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict), f"Expected YAML mapping in {path}"
+    return loaded
+
+
+def test_github_workflows_and_actions_are_valid_yaml_and_least_privilege() -> None:
+    workflow_files = sorted((GITHUB_DIR / "workflows").glob("*.yml"))
+    action_files = sorted((GITHUB_DIR / "actions").rglob("action.yml"))
+    assert len(workflow_files) >= 2
+    assert len(action_files) >= 1
+
+    for wf_path in workflow_files:
+        data = _load_yaml(wf_path)
+        assert data.get("permissions") == {}, f"{wf_path.name} must declare permissions: {{}}"
+
+        jobs = data.get("jobs", {})
+        assert isinstance(jobs, dict) and len(jobs) > 0
+        for job_name, job in jobs.items():
+            assert isinstance(job, dict)
+            is_reusable_call = "uses" in job
+            if is_reusable_call:
+                uses_ref = str(job["uses"])
+                if not uses_ref.startswith("./"):
+                    assert SHA_PIN_RE.match(uses_ref), (
+                        f"{wf_path.name}:{job_name} uses non-SHA-pinned ref: {uses_ref}"
+                    )
+                continue
+
+            assert "timeout-minutes" in job, f"{wf_path.name}:{job_name} missing timeout-minutes"
+            assert isinstance(job["timeout-minutes"], int) and job["timeout-minutes"] > 0
+
+            for idx, step in enumerate(job.get("steps", [])):
+                if "uses" not in step:
+                    continue
+                uses_ref = str(step["uses"])
+                if not uses_ref.startswith("./"):
+                    assert SHA_PIN_RE.match(uses_ref), (
+                        f"{wf_path.name}:{job_name} step {idx} uses non-SHA-pinned ref: {uses_ref}"
+                    )
+                if uses_ref.startswith("actions/checkout@"):
+                    step_with = step.get("with", {})
+                    assert step_with.get("persist-credentials") is False, (
+                        f"{wf_path.name}:{job_name} checkout must set persist-credentials: false"
+                    )
+
+    for action_path in action_files:
+        data = _load_yaml(action_path)
+        for idx, step in enumerate(data.get("runs", {}).get("steps", [])):
+            if "uses" in step:
+                uses_ref = str(step["uses"])
+                if not uses_ref.startswith("./"):
+                    assert SHA_PIN_RE.match(uses_ref), (
+                        f"{action_path} step {idx} uses non-SHA-pinned ref: {uses_ref}"
+                    )
+
+
+def test_dependabot_monitors_uv_and_github_actions() -> None:
+    dependabot_path = GITHUB_DIR / "dependabot.yml"
+    assert dependabot_path.is_file()
+    data = _load_yaml(dependabot_path)
+    ecosystems = {entry["package-ecosystem"] for entry in data.get("updates", [])}
+    assert {"uv", "github-actions"}.issubset(ecosystems)
+
+
+def test_github_scripts_syntax_and_safety_invariants() -> None:
+    branch_script = GITHUB_DIR / "scripts" / "validate_branch.sh"
+    assert branch_script.is_file()
+    assert os.access(branch_script, os.X_OK), "validate_branch.sh must be executable"
+    bash_check = subprocess.run(
+        ["bash", "-n", str(branch_script)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bash_check.returncode == 0, bash_check.stderr
+
+    cjs_files = sorted((GITHUB_DIR / "scripts").glob("*.cjs"))
+    assert len(cjs_files) == 4
+    node_bin = shutil.which("node")
+    for cjs_path in cjs_files:
+        text = cjs_path.read_text(encoding="utf-8")
+        assert "financial_feature_store" not in text, f"Legacy import left in {cjs_path.name}"
+        if node_bin is not None:
+            node_check = subprocess.run(
+                [node_bin, "--check", str(cjs_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert node_check.returncode == 0, node_check.stderr
+
+    apply_script = (GITHUB_DIR / "scripts" / "apply_pr_plan.cjs").read_text(encoding="utf-8")
+    assert "auto_merge" not in apply_script
+
+
+def test_ci_workflow_runs_modular_monolith_checks_and_no_legacy_refs() -> None:
+    ci_text = (GITHUB_DIR / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "financial_feature_store" not in ci_text
+    assert "fti-gitflow validate-commits" in ci_text
+    assert "ruff check" in ci_text
+    assert "mypy src/" in ci_text
+    assert "lint-imports" in ci_text
+    assert "pytest" in ci_text
+    assert "pull_request_target" not in ci_text
+    assert "secrets: inherit" not in ci_text

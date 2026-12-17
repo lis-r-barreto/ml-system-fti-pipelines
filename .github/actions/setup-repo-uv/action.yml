@@ -1,0 +1,22 @@
+name: Setup uv Environment
+description: Install uv with cache and sync locked project dependencies.
+inputs:
+  extras:
+    description: Extra dependency groups to pass to uv sync (e.g. "--extra feature --extra dev")
+    required: false
+    default: "--extra dev"
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: true
+
+    - name: Sync locked dependencies
+      shell: bash
+      env:
+        UV_EXTRAS: ${{ inputs.extras }}
+      run: |
+        read -r -a extra_args <<< "$UV_EXTRAS"
+        uv sync --locked "${extra_args[@]}"
