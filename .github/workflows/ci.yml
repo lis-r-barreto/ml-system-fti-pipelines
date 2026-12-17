@@ -134,13 +134,19 @@ jobs:
 
   dependency-scan:
     name: Dependency Scan (OSV-Scanner)
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
-    with:
-      scan-args: "--lockfile=uv.lock"
-      upload-sarif: false
-      fail-on-vuln: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run OSV-Scanner on uv.lock (audit mode)
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: "--lockfile=uv.lock"
 
   governance-and-quality:
     name: Governance, Lint, Typecheck, Boundaries & Tests
