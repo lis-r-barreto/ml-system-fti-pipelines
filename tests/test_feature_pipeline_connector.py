@@ -204,3 +204,43 @@ def test_backfill_requires_valid_time_window() -> None:
             [RawRecord(entity_key="user-1", event_timestamp=t1, payload={"clicks": 1, "views": 1, "total_minutes": 5, "sessions": 1})],
             mode="backfill",
         )
+
+    with pytest.raises(ContractViolationError):
+        connector.run(
+            [RawRecord(entity_key="user-1", event_timestamp=t1, payload={"clicks": 1, "views": 1, "total_minutes": 5, "sessions": 1})],
+            mode="backfill",
+            start_time=datetime(2026, 1, 10, 0, 0),
+            end_time=datetime(2026, 1, 11, 0, 0, tzinfo=UTC),
+        )
+
+
+def test_backfill_can_skip_online_sync_and_rejects_bool_for_int() -> None:
+    store = FeatureStore()
+    schema = _make_schema()
+    store.register_schema(schema)
+    connector = FeaturePipelineConnector(
+        feature_store=store,
+        schema=schema,
+        transform=_compute_features,
+    )
+
+    t1 = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+    result = connector.run(
+        [RawRecord(entity_key="user-1", event_timestamp=t1, payload={"clicks": 2, "views": 3, "total_minutes": 10, "sessions": 1})],
+        mode="backfill",
+        start_time=t1 - timedelta(hours=1),
+        end_time=t1 + timedelta(hours=1),
+        sync_online=False,
+    )
+    assert result.offline_written == 1
+    assert result.online_written == 0
+    assert store.online.read("user_activity", ["user-1"]) == {}
+
+    with pytest.raises(ContractViolationError):
+        schema.validate(
+            FeatureRecord(
+                entity_key="user-1",
+                event_timestamp=t1,
+                features={"event_count": True, "avg_session_minutes": 1.0},
+            )
+        )

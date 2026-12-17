@@ -11,6 +11,12 @@ class ContractViolationError(ValueError):
     """Raised when pipeline inputs or outputs violate a data-flow contract."""
 
 
+def ensure_tz_aware(dt: datetime, label: str) -> None:
+    """Ensure a datetime is timezone-aware, raising ContractViolationError otherwise."""
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ContractViolationError(f"{label} must be timezone-aware")
+
+
 @dataclass(frozen=True)
 class FeatureRecord:
     """A single computed feature row keyed by entity and event timestamp."""
@@ -32,8 +38,7 @@ class FeatureGroupSchema:
         """Validate a FeatureRecord against this schema, raising ContractViolationError on mismatch."""
         if not record.entity_key.strip():
             raise ContractViolationError("FeatureRecord.entity_key must be non-empty")
-        if record.event_timestamp.tzinfo is None:
-            raise ContractViolationError("FeatureRecord.event_timestamp must be timezone-aware")
+        ensure_tz_aware(record.event_timestamp, "FeatureRecord.event_timestamp")
 
         expected_keys = set(self.feature_types)
         actual_keys = set(record.features)

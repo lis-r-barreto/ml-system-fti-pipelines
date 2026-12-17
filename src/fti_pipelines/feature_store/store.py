@@ -8,6 +8,7 @@ from fti_pipelines.feature_store.models import (
     ContractViolationError,
     FeatureGroupSchema,
     FeatureRecord,
+    ensure_tz_aware,
 )
 
 IngestionMode = Literal["production", "backfill"]
@@ -54,8 +55,12 @@ class OfflineStore:
         """Write historical feature records, replacing window records idempotently in backfill mode."""
         group = self._groups[feature_group]
         if mode == "backfill":
-            if start_time is None or end_time is None or start_time > end_time:
-                raise ContractViolationError("Backfill mode requires valid start_time <= end_time")
+            if start_time is None or end_time is None:
+                raise ContractViolationError("Backfill mode requires start_time and end_time")
+            ensure_tz_aware(start_time, "start_time")
+            ensure_tz_aware(end_time, "end_time")
+            if start_time > end_time:
+                raise ContractViolationError("Backfill mode requires start_time <= end_time")
             keys_to_remove = [
                 key
                 for key, existing in group.items()
@@ -78,8 +83,10 @@ class OfflineStore:
         """Read historical feature records in chronological order, optionally bounded by time."""
         records = list(self._groups.get(feature_group, {}).values())
         if start_time is not None:
+            ensure_tz_aware(start_time, "start_time")
             records = [r for r in records if r.event_timestamp >= start_time]
         if end_time is not None:
+            ensure_tz_aware(end_time, "end_time")
             records = [r for r in records if r.event_timestamp <= end_time]
         return sorted(records, key=lambda r: (r.event_timestamp, r.entity_key))
 
