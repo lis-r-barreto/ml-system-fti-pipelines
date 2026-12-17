@@ -62,3 +62,12 @@ Based on how the inference pipeline computes predictions, the system falls into 
 - **Agentic workflows**: Autonomous goal achievement using LLMs and tools
 - **Batch**: Scheduled inference, predictions written to inference store
 - **Stream processing**: Predictions on streaming data without user input
+
+## Resolved Implementation Terms
+
+- **Feature Group Schema**: Versioned contract (`FeatureGroupSchema`) defining feature names and expected types enforced by the Feature Store before writes and before scoring.
+- **Backfill**: Idempotent historical feature ingestion mode (`mode="backfill"`) that replaces records within a timezone-aware `[start_time, end_time]` window in the offline store and updates the online store.
+- **Model Lineage**: Immutable metadata (`ModelLineage`) linking a registered `ModelVersion` back to its offline `feature_group`, `feature_group_version`, training time window, and `hyperparameters`.
+- **Prediction Log**: Structured audit record (`PredictionLog`) emitted by the Inference Pipeline containing the prediction value, entity key, `model_name`, `model_version`, `ai_system_class`, `feature_group`, and timestamp.
+
+*Maintenance rule: Update this glossary inline whenever new domain terms or synonyms are resolved during implementation.*
