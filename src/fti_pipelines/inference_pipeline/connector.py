@@ -16,6 +16,49 @@ AISystemClass = Literal["real-time", "agentic", "batch", "stream"]
 VALID_AI_SYSTEM_CLASSES: frozenset[str] = frozenset(
     {"real-time", "agentic", "batch", "stream"}
 )
+FeatureStoreTier = Literal["online", "offline"]
+
+
+@dataclass(frozen=True)
+class AISystemClassProfile:
+    """Design profile describing how an AI system class maps to Feature Store tiers."""
+
+    ai_system_class: AISystemClass
+    feature_store_tier: FeatureStoreTier
+    execution_pattern: str
+
+
+AI_SYSTEM_CLASS_PROFILES: dict[AISystemClass, AISystemClassProfile] = {
+    "real-time": AISystemClassProfile(
+        ai_system_class="real-time",
+        feature_store_tier="online",
+        execution_pattern="Synchronous request-response scoring",
+    ),
+    "agentic": AISystemClassProfile(
+        ai_system_class="agentic",
+        feature_store_tier="online",
+        execution_pattern="Autonomous tool/LLM-driven scoring",
+    ),
+    "batch": AISystemClassProfile(
+        ai_system_class="batch",
+        feature_store_tier="offline",
+        execution_pattern="Scheduled windowed batch scoring",
+    ),
+    "stream": AISystemClassProfile(
+        ai_system_class="stream",
+        feature_store_tier="online",
+        execution_pattern="Continuous event-driven scoring",
+    ),
+}
+
+
+def get_ai_system_class_profile(ai_system_class: str) -> AISystemClassProfile:
+    """Return the design profile for a valid AI system class, raising ContractViolationError otherwise."""
+    if ai_system_class not in AI_SYSTEM_CLASS_PROFILES:
+        raise ContractViolationError(
+            f"Invalid ai_system_class '{ai_system_class}'; expected one of {sorted(VALID_AI_SYSTEM_CLASSES)}"
+        )
+    return AI_SYSTEM_CLASS_PROFILES[ai_system_class]
 
 PredictionValue = int | float | str | bool
 

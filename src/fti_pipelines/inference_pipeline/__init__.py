@@ -1,5 +1,7 @@
 from fti_pipelines.inference_pipeline.connector import (
     AISystemClass,
+    AISystemClassProfile,
+    FeatureStoreTier,
     InferencePipelineConnector,
     InferenceResult,
     PredictionLog,
@@ -7,10 +9,13 @@ from fti_pipelines.inference_pipeline.connector import (
     PredictionRecord,
     PredictionValue,
     PredictorFn,
+    get_ai_system_class_profile,
 )
 
 __all__ = [
     "AISystemClass",
+    "AISystemClassProfile",
+    "FeatureStoreTier",
     "InferencePipelineConnector",
     "InferenceResult",
     "PredictionLog",
@@ -18,4 +23,5 @@ __all__ = [
     "PredictionRecord",
     "PredictionValue",
     "PredictorFn",
+    "get_ai_system_class_profile",
 ]
