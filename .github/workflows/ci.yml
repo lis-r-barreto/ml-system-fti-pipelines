@@ -8,6 +8,11 @@ on:
       - "release/v*"
       - "main"
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
     branches:
       - "develop"
       - "release/v*"
