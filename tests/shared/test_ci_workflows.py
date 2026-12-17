@@ -113,7 +113,8 @@ def test_github_scripts_syntax_and_safety_invariants() -> None:
 
 
 def test_ci_workflow_runs_modular_monolith_checks_and_no_legacy_refs() -> None:
-    ci_text = (GITHUB_DIR / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci_path = GITHUB_DIR / "workflows" / "ci.yml"
+    ci_text = ci_path.read_text(encoding="utf-8")
     assert "financial_feature_store" not in ci_text
     assert "fti-gitflow validate-commits" in ci_text
     assert "ruff check" in ci_text
@@ -122,3 +123,44 @@ def test_ci_workflow_runs_modular_monolith_checks_and_no_legacy_refs() -> None:
     assert "pytest" in ci_text
     assert "pull_request_target" not in ci_text
     assert "secrets: inherit" not in ci_text
+
+    ci_data = _load_yaml(ci_path)
+    # PyYAML parses unquoted `on:` as boolean True.
+    triggers = ci_data.get("on") or ci_data.get(True)
+    assert isinstance(triggers, dict)
+    pr_types = triggers["pull_request"]["types"]
+    assert {"opened", "synchronize", "reopened", "edited"}.issubset(set(pr_types))
+
+
+def test_pre_commit_config_enforces_local_gates_and_act_before_push() -> None:
+    config_path = REPO_ROOT / ".pre-commit-config.yaml"
+    assert config_path.is_file()
+    data = _load_yaml(config_path)
+
+    assert set(data.get("default_install_hook_types", [])) >= {
+        "pre-commit",
+        "commit-msg",
+        "pre-push",
+    }
+
+    hooks_by_id: dict[str, dict[str, Any]] = {}
+    for repo in data.get("repos", []):
+        for hook in repo.get("hooks", []):
+            hooks_by_id[hook["id"]] = hook
+
+    expected_hooks = {
+        "validate-branch",
+        "ruff-check",
+        "mypy-strict",
+        "import-linter",
+        "ci-and-boundary-tests",
+        "conventional-commits",
+        "validate-branch-push",
+        "pytest-full",
+        "act-ci-dryrun",
+    }
+    assert expected_hooks.issubset(hooks_by_id.keys())
+    assert hooks_by_id["conventional-commits"]["stages"] == ["commit-msg"]
+    assert hooks_by_id["validate-branch-push"]["stages"] == ["pre-push"]
+    assert hooks_by_id["pytest-full"]["stages"] == ["pre-push"]
+    assert hooks_by_id["act-ci-dryrun"]["stages"] == ["pre-push"]
