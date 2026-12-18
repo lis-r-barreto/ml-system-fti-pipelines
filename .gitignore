@@ -1,8 +1,104 @@
+# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
+*.dylib
+*.dll
+
+# Caches and logs
+*.log
+*.cache/
+logs/
+log/
+*.out
+
+# Virtual environment / project specific files
+.venv/
+env/
+venv/
+ENV/
+.conda/
+*.conda
+etc/
+
+# Package files
+*.egg
+*.egg-info/
+dist/
+build/
+*.whl
+
+# Environment variables
+.env
+
+# IDE files
+.idea/
+.vscode/
+*.vscode/
+*.code-workspace
+
+# Jupyter Notebook / IPython specific files
+.ipynb_checkpoints/
+
+# Database files
+*.db
+
+# Compiled Python files
+*.pyc
+
+# Temporary files
+*.bak
+*.swp
+*.tmp
+*.temp
+*.backup
+*.old
+
+# Config files
+*.ini
+
+# Miscellaneous
+.DS_Store
+Thumbs.db
+
+# Specific to pytest and tool caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.venv/
+.coverage
+
+# Local AI agent instructions, configs, skills, and scratchpads (never push)
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+docs/agents/
+.agents/
+.agent/
+.claude/
+.gemini/
+.codex/
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+*.pdf
+
+# Local documentation, references, planning docs, and scratch (never push)
+docs/
+*.md
+PRD.md
+SPEC.md
+SPEC-*.md
+GLOSSARY.md
+.scratch/
+
+# DVC / Feast / MLflow / Pipeline artifacts
+.dvc/config.local
+.dvc/tmp/
+data/raw/
 feature_repo/data/
-*.egg-info/
+artifacts/
+mlruns/

@@ -21,14 +21,7 @@ def test_gitflow_scripts_exist_are_executable_and_valid_bash() -> None:
         assert result.returncode == 0, result.stderr
 
 
-def test_gitflow_workflow_doc_and_branches_exist() -> None:
-    doc_path = REPO_ROOT / "docs" / "workflows" / "gitflow-merge-workflow.md"
-    assert doc_path.is_file()
-    content = doc_path.read_text(encoding="utf-8")
-    assert "feature/migrate-fti-pipelines" in content
-    assert "develop" in content
-    assert "main" in content
-
+def test_gitflow_branches_exist() -> None:
     branches = subprocess.run(
         ["git", "branch", "--list", "main", "develop", "feature/migrate-fti-pipelines"],
         cwd=REPO_ROOT,
