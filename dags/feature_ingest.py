@@ -40,6 +40,8 @@ def _ingest_domain_features(
 
     incremental_raw = params.get("incremental_batches")
     incremental_batches = 1 if incremental_raw is None else int(incremental_raw)
+    seed_raw = params.get("seed")
+    seed = 42 if seed_raw is None else int(seed_raw)
     summary = run_feature_ingestion(
         repo_path=repo_path,
         data_dir=data_dir,
@@ -47,7 +49,7 @@ def _ingest_domain_features(
         raw_dir=raw_dir,
         num_customers=int(params.get("num_customers") or 120),
         backfill_days=int(params.get("backfill_days") or 90),
-        seed=int(params.get("seed") or 42),
+        seed=seed,
         incremental_batches=incremental_batches,
         simulate_drift=bool(params.get("simulate_drift") or False),
         store_type=store_type,  # type: ignore[arg-type]

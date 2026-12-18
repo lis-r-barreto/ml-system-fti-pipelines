@@ -97,9 +97,12 @@ def test_feature_pipeline_fails_fast_without_writing_any_rows_on_invalid_batch()
 
 def test_feature_pipeline_blocks_mismatched_schema_hash_before_writing_any_group() -> None:
     store = InMemoryFeatureStore()
-    # Pre-register an incompatible schema hash on the last group only
-    store._schema_hashes["credit_applications"] = "0" * 64
-    store._tables["credit_applications"] = CREDIT_APPLICATIONS_CONTRACT.empty_frame()
+    # Pre-register an incompatible schema hash on the last group via public API
+    store.write_feature_group(
+        "credit_applications",
+        CREDIT_APPLICATIONS_CONTRACT.empty_frame(),
+        schema_hash="0" * 64,
+    )
 
     emitted: list[FeaturePipelineEvent] = []
     pipeline = FeaturePipeline(feature_store=store, event_sink=emitted.append)
@@ -212,7 +215,12 @@ def test_feature_pipeline_dual_mode_backfill_is_idempotent_across_memory_and_fea
 
     for store in (in_memory, feast_store):
         pipeline = FeaturePipeline(feature_store=store)
-        pipeline.run_batch(initial_batch, mode="production")
+        pipeline.run_batch(initial_batch, mode="production", sync_online=True)
+        initial_online = store.get_online_features(
+            [{"customer_id": "CUST-1"}],
+            ["customer_profiles"],
+        )
+        assert float(initial_online.loc[0, "income_annual"]) == pytest.approx(70000.0)
 
         # Reject naive/missing backfill bounds fail-fast
         with pytest.raises(ValueError, match="timezone-aware"):

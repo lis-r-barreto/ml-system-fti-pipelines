@@ -6,7 +6,7 @@ import argparse
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -247,18 +247,27 @@ def _filter_window_rows(
     return df.loc[mask].reset_index(drop=True)
 
 
-def _batch_time_bounds(batch: RawBankingBatch) -> tuple[datetime, datetime]:
+def _frame_time_bounds(frames: Iterable[pd.DataFrame]) -> tuple[datetime, datetime] | None:
     mins: list[pd.Timestamp] = []
     maxs: list[pd.Timestamp] = []
-    for frame in (batch.customer_profiles, batch.card_events, batch.credit_applications):
+    for frame in frames:
         if not frame.empty:
             ts_series = pd.to_datetime(frame[EVENT_TIMESTAMP_COL], utc=True)
             mins.append(pd.Timestamp(ts_series.min()).tz_convert("UTC"))
             maxs.append(pd.Timestamp(ts_series.max()).tz_convert("UTC"))
     if not mins:
+        return None
+    return min(mins).to_pydatetime(), max(maxs).to_pydatetime()
+
+
+def _batch_time_bounds(batch: RawBankingBatch) -> tuple[datetime, datetime]:
+    bounds = _frame_time_bounds(
+        (batch.customer_profiles, batch.card_events, batch.credit_applications)
+    )
+    if bounds is None:
         now = _utc_now()
         return now, now
-    return min(mins).to_pydatetime(), max(maxs).to_pydatetime()
+    return bounds
 
 
 class FeaturePipeline:
@@ -314,17 +323,10 @@ class FeaturePipeline:
             mat_start = window[0].to_pydatetime()
             mat_end = window[1].to_pydatetime()
         else:
-            mins: list[pd.Timestamp] = []
-            maxs: list[pd.Timestamp] = []
-            for frame in group_frames.values():
-                if not frame.empty:
-                    ts = pd.to_datetime(frame[EVENT_TIMESTAMP_COL], utc=True)
-                    mins.append(pd.Timestamp(ts.min()).tz_convert("UTC"))
-                    maxs.append(pd.Timestamp(ts.max()).tz_convert("UTC"))
-            if not mins:
+            bounds = _frame_time_bounds(group_frames.values())
+            if bounds is None:
                 return
-            mat_start = min(mins).to_pydatetime()
-            mat_end = max(maxs).to_pydatetime()
+            mat_start, mat_end = bounds
         materialize_fn(mat_start, mat_end)
 
     def run_batch(
