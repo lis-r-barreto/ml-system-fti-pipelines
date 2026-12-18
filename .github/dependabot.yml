@@ -2,13 +2,21 @@ version: 2
 updates:
   - package-ecosystem: "uv"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # feast>=0.40 constrains pandas<3; block 3.x major bumps until feast supports pandas 3
+      - dependency-name: "pandas"
+        versions: [">=3.0.0"]
+      - dependency-name: "pandas-stubs"
+        versions: [">=3.0.0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "weekly"
     commit-message:

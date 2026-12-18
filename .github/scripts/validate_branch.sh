@@ -10,6 +10,13 @@ case "$HEAD_BRANCH" in
   release/v*)
     uv run python -m fti_pipelines.shared.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-release
     ;;
+  dependabot/*)
+    if [[ "${ALLOW_DEPENDABOT:-false}" == "true" ]]; then
+      uv run python -m fti_pipelines.shared.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-dependabot
+    else
+      uv run python -m fti_pipelines.shared.governance.cli validate-branch --branch "$HEAD_BRANCH"
+    fi
+    ;;
   *)
     uv run python -m fti_pipelines.shared.governance.cli validate-branch --branch "$HEAD_BRANCH"
     ;;

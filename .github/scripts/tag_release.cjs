@@ -26,7 +26,36 @@ async function tagMainRelease({ github, core, context }) {
     return;
   }
 
+  let tagExists = false;
   try {
+    const { data: existingRef } = await github.rest.git.getRef({
+      owner,
+      repo,
+      ref: `tags/${releaseTag}`,
+    });
+    tagExists = true;
+    let existingSha = existingRef.object.sha;
+    if (existingRef.object.type === "tag") {
+      const { data: tagObj } = await github.rest.git.getTag({
+        owner,
+        repo,
+        tag_sha: existingRef.object.sha,
+      });
+      existingSha = tagObj.object.sha;
+    }
+    if (existingSha !== context.sha) {
+      throw new Error(
+        `Release tag ${releaseTag} already exists at ${existingSha} (expected ${context.sha}); refusing to duplicate or overwrite tag.`,
+      );
+    }
+    core.info(`Release tag ${releaseTag} already exists at ${context.sha}.`);
+  } catch (err) {
+    if (err.status !== 404) {
+      throw err;
+    }
+  }
+
+  if (!tagExists) {
     await github.rest.git.createRef({
       owner,
       repo,
@@ -34,28 +63,31 @@ async function tagMainRelease({ github, core, context }) {
       sha: context.sha,
     });
     core.info(`Created release tag ${releaseTag} at ${context.sha}.`);
-  } catch (err) {
-    if (err.status !== 422) {
-      throw err;
-    }
-    core.info(`Release tag ${releaseTag} already exists.`);
   }
 
   try {
-    await github.rest.repos.createRelease({
+    await github.rest.repos.getReleaseByTag({
       owner,
       repo,
-      tag_name: releaseTag,
-      name: `Release ${releaseTag}`,
-      generate_release_notes: true,
+      tag: releaseTag,
     });
-    core.info(`Created GitHub Release ${releaseTag}.`);
+    core.info(`GitHub Release ${releaseTag} already exists.`);
+    return;
   } catch (err) {
-    if (err.status !== 422) {
+    if (err.status !== 404) {
       throw err;
     }
-    core.info(`GitHub Release ${releaseTag} already exists.`);
   }
+
+  await github.rest.repos.createRelease({
+    owner,
+    repo,
+    tag_name: releaseTag,
+    target_commitish: context.sha,
+    name: `Release ${releaseTag}`,
+    generate_release_notes: true,
+  });
+  core.info(`Created GitHub Release ${releaseTag}.`);
 }
 
 module.exports = { tagMainRelease };
