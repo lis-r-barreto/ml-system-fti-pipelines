@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from fti_pipelines.shared.ports.feature_store import (
     FeatureStore,
+    IngestionMode,
     SchemaMismatchError,
     WriteReceipt,
+    to_utc_timestamp,
+    validate_backfill_window,
 )
 from fti_pipelines.shared.ports.model_registry import (
     ModelAlias,
@@ -19,6 +22,7 @@ from fti_pipelines.shared.ports.model_registry import (
 
 __all__ = [
     "FeatureStore",
+    "IngestionMode",
     "ModelAlias",
     "ModelRegistry",
     "RegisteredModel",
@@ -26,6 +30,8 @@ __all__ = [
     "SchemaMismatchError",
     "WriteReceipt",
     "resolve_model_artifact",
+    "to_utc_timestamp",
+    "validate_backfill_window",
     "validate_model_name",
     "validate_rollback_compatibility",
 ]
