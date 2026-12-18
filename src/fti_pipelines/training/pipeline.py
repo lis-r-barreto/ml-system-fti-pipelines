@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
+from uuid import uuid4
 
 import lightgbm as lgb
 import numpy as np
@@ -32,7 +33,11 @@ from fti_pipelines.shared.core.contracts import (
 from fti_pipelines.shared.core.preprocessor import TabularPreprocessor
 from fti_pipelines.shared.domains import FeatureDomain, FeatureStoreType
 from fti_pipelines.shared.ports.feature_store import FeatureStore
-from fti_pipelines.shared.ports.model_registry import ModelRegistry, RegisteredModel
+from fti_pipelines.shared.ports.model_registry import (
+    ModelRegistry,
+    RegisteredModel,
+    validate_model_name,
+)
 from fti_pipelines.training.config import load_training_config
 from fti_pipelines.training.domains import TrainingDomainSpec, resolve_training_domain_spec
 from fti_pipelines.training.gates import (
@@ -146,7 +151,7 @@ class TrainingPipeline:
         self.model_registry = model_registry
         self.store_type: FeatureStoreType = self._domain_spec.store_type
         self.domain: FeatureDomain = self._domain_spec.domain
-        self.model_name = model_name or self._domain_spec.model_name
+        self.model_name = validate_model_name(model_name or self._domain_spec.model_name)
         self._feature_view_version = feature_view_version
         self._artifact_dir = Path(artifact_dir) if artifact_dir is not None else None
         self._gate_config = gate_config or CreditRiskGateConfig()
@@ -181,6 +186,10 @@ class TrainingPipeline:
         When ``auto_promote`` is False the challenger is still registered and gated but
         promotion is left to the caller, so orchestration can own the alias transition.
         """
+        if not (0.0 < test_size < 1.0):
+            raise ValueError(f"test_size must be in (0, 1), got {test_size}.")
+        if num_boost_round <= 0:
+            raise ValueError(f"num_boost_round must be positive, got {num_boost_round}.")
         tracing_enabled = self._configure_mlflow_tracing()
         try:
             with self._trace_span(
@@ -288,7 +297,11 @@ class TrainingPipeline:
             max_abs_diff = None
             serving_smoke_passed = False
             onnx_bytes = b""
-            y_holdout = holdout_df[target_col].to_numpy(dtype=np.int64)
+            y_holdout = (
+                pd.to_numeric(holdout_df[target_col], errors="coerce")
+                .fillna(-1)
+                .to_numpy(dtype=np.int64)
+            )
             holdout_probs = np.zeros(len(holdout_df), dtype=np.float64)
         else:
             self.preprocessor.fit(train_df, target_column=target_col)
@@ -451,6 +464,8 @@ class TrainingPipeline:
         num_boost_round: int,
         random_state: int,
     ) -> tuple[bool, bytes, float | None, bool]:
+        self._native_model = None
+        self._onnx_session = None
         self._native_model = lgb.LGBMClassifier(
             objective="binary",
             learning_rate=0.05,
@@ -638,7 +653,9 @@ class TrainingPipeline:
                 for s in gate_result.cohort_slices
             ],
         }
-        report_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        report_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=True, allow_nan=False), encoding="utf-8"
+        )
         return str(report_path)
 
     def _build_registered_model(
@@ -896,8 +913,8 @@ class TrainingPipeline:
 
     @staticmethod
     def _build_run_id(dataset_sha: str) -> str:
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        return f"{stamp}-{dataset_sha[:8]}"
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        return f"{stamp}-{dataset_sha[:8]}-{uuid4().hex[:6]}"
 
     @staticmethod
     def _resolve_git_sha() -> str:
@@ -1001,10 +1018,15 @@ def run_training(
         if domain is not None
         else (loaded_cfg.domain if loaded_cfg is not None else "credit")
     )
+    cfg_matches_target = (
+        loaded_cfg is not None
+        and loaded_cfg.store_type == resolved_store_type
+        and loaded_cfg.domain == resolved_domain
+    )
     resolved_model_name = (
         model_name
         if model_name is not None
-        else (loaded_cfg.model_name if loaded_cfg is not None else None)
+        else (loaded_cfg.model_name if cfg_matches_target and loaded_cfg is not None else None)
     )
     resolved_fv_version = loaded_cfg.feature_view_version if loaded_cfg is not None else "v1"
     resolved_test_size = (
@@ -1052,6 +1074,8 @@ def run_training(
                 tracking_uri=resolved_uri,
                 experiment_name=mlflow_experiment,
                 environment=mlflow_environment,
+                registry_uri=os.environ.get("MLFLOW_REGISTRY_URI") or None,
+                artifact_cache_dir=os.environ.get("MLFLOW_ARTIFACT_CACHE_DIR") or None,
             )
         else:
             from fti_pipelines.shared.adapters.in_memory_model_registry import (
@@ -1198,6 +1222,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             else cast(FeatureDomain, os.environ.get("FEATURE_DOMAIN", "credit"))
         )
     )
+    cloud_metadata: Mapping[str, str] | None = None
+    if args.cloud_metadata_json:
+        parsed_cloud = json.loads(args.cloud_metadata_json)
+        if not isinstance(parsed_cloud, Mapping):
+            raise ValueError("--cloud-metadata-json must decode to a JSON object.")
+        cloud_metadata = {str(k): str(v) for k, v in parsed_cloud.items()}
     result = run_training(
         repo_path=args.repo_path,
         data_dir=args.data_dir,
@@ -1217,9 +1247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         colab_gpu_type=args.colab_gpu_type,
         colab_session_name=args.colab_session_name,
         colab_runtime_id=args.colab_runtime_id,
-        cloud_metadata=cast(Mapping[str, str], json.loads(args.cloud_metadata_json))
-        if args.cloud_metadata_json
-        else None,
+        cloud_metadata=cloud_metadata,
     )
     print(json.dumps(result.to_dict(), sort_keys=True))
     if args.require_promotion and not result.promoted:

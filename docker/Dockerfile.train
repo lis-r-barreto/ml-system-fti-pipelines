@@ -18,13 +18,13 @@ ENV UV_LINK_MODE=copy \
 COPY --chown=50000:0 pyproject.toml uv.lock ./
 RUN mkdir -p /app/feature_repo/data /app/artifacts/models && \
     chown -R 50000:0 /app && \
-    uv sync --frozen --no-dev --no-install-project --extra train
+    uv sync --frozen --no-cache --no-dev --no-install-project --extra train
 
 COPY --chown=50000:0 src ./src
 COPY --chown=50000:0 configs ./configs
 COPY --chown=50000:0 feature_repo ./feature_repo
 
-RUN uv sync --frozen --no-dev --no-editable --extra train && \
+RUN uv sync --frozen --no-cache --no-dev --no-editable --extra train && \
     chown -R 50000:0 /app
 
 USER 50000:0

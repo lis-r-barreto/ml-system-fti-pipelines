@@ -182,8 +182,8 @@ def check_value_skew(
         if pd.api.types.is_numeric_dtype(train_df[col]) and pd.api.types.is_numeric_dtype(
             holdout_df[col]
         ):
-            tr_vals = train_df[col].to_numpy(dtype=np.float64, copy=False)
-            ho_vals = holdout_df[col].to_numpy(dtype=np.float64, copy=False)
+            tr_vals = train_df[col].to_numpy(dtype=np.float64, na_value=np.nan)
+            ho_vals = holdout_df[col].to_numpy(dtype=np.float64, na_value=np.nan)
             inf_count = int(np.isinf(tr_vals).sum() + np.isinf(ho_vals).sum())
             if inf_count > 0:
                 findings.append(
@@ -304,7 +304,12 @@ def evaluate_credit_risk_gate(
     y_true_arr = np.asarray(y_true, dtype=np.int64)
     y_prob_arr = np.asarray(y_prob, dtype=np.float64)
 
-    if len(y_true_arr) == 0 or len(np.unique(y_true_arr)) < 2 or not np.isfinite(y_prob_arr).all():
+    if (
+        len(y_true_arr) == 0
+        or len(y_true_arr) != len(y_prob_arr)
+        or len(np.unique(y_true_arr)) < 2
+        or not np.isfinite(y_prob_arr).all()
+    ):
         roc_auc = 0.0
         default_recall = 0.0
         brier = 1.0
@@ -369,6 +374,10 @@ def evaluate_credit_risk_gate(
             else:
                 all_evaluated_recalls.extend(dim_recalls)
                 dimension_gaps.append(dim_gap)
+    else:
+        fairness_reasons.append(
+            "holdout dataframe and target length invalid for fairness evaluation"
+        )
 
     fairness_passed = len(fairness_reasons) == 0
     reasons.extend(fairness_reasons)

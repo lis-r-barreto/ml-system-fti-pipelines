@@ -267,11 +267,18 @@ def test_training_pipeline_fits_preprocessor_strictly_on_training_split(
     p2.train(test_size=0.25, num_boost_round=30)
 
     assert p1.preprocessor.is_fitted and p2.preprocessor.is_fitted
-    assert p1.preprocessor.bundle is not None and p2.preprocessor.bundle is not None
-    scaler1 = p1.preprocessor.bundle.transformer.named_transformers_["num"].named_steps["scaler"]
-    scaler2 = p2.preprocessor.bundle.transformer.named_transformers_["num"].named_steps["scaler"]
-    np.testing.assert_allclose(scaler1.mean_, scaler2.mean_, rtol=0.0, atol=1e-12)
-    np.testing.assert_allclose(scaler1.scale_, scaler2.scale_, rtol=0.0, atol=1e-12)
+    eval_df = store_clean.get_historical_features(
+        store_clean.read_feature_group("credit_applications")
+        .loc[:, ["application_id", "customer_id", "event_timestamp"]]
+        .head(10),
+        ["customer_profiles", "card_window_aggs", "credit_applications"],
+    )
+    np.testing.assert_allclose(
+        p1.preprocessor.transform_features(eval_df),
+        p2.preprocessor.transform_features(eval_df),
+        rtol=0.0,
+        atol=1e-6,
+    )
 
 
 def test_training_pipeline_blocks_promotion_when_gate_fails_or_auto_promote_false(
@@ -379,6 +386,47 @@ def test_run_training_supports_all_four_domains_and_yaml_config(
     assert result.challenger_registered is True
     assert result.rows_used > 0
     assert result.registry_backend == "in_memory"
+
+
+def test_run_training_resolves_domain_from_config_and_guards_inputs(tmp_path: Path) -> None:
+    store = _store_with_synthetic_credit(num_customers=120)
+    registry = InMemoryModelRegistry()
+
+    # Resolve store_type and domain solely from YAML config
+    cfg_result = run_training(
+        repo_path=tmp_path / "feature_repo",
+        artifact_dir=tmp_path / "artifacts",
+        config_path=_REPO_ROOT / "configs" / "fraud_online.yaml",
+        feature_store=store,
+        model_registry=registry,
+    )
+    assert cfg_result.model_name == "fraud_online"
+    assert cfg_result.store_type == "real_time"
+    assert cfg_result.domain == "fraud"
+
+    # Overriding store_type alongside config_path does not keep stale model_name
+    override_result = run_training(
+        repo_path=tmp_path / "feature_repo",
+        artifact_dir=tmp_path / "artifacts",
+        store_type="batch",
+        domain="fraud",
+        config_path=_REPO_ROOT / "configs" / "fraud_online.yaml",
+        feature_store=store,
+        model_registry=registry,
+    )
+    assert override_result.model_name == "fraud_batch"
+
+    # Distinct artifact directories across rapid consecutive runs
+    assert cfg_result.artifact_dir != override_result.artifact_dir
+
+    # Invalid model_name, test_size, and num_boost_round fail fast
+    with pytest.raises(ValueError, match="Invalid model_name"):
+        TrainingPipeline(store, registry, model_name="../bad/name")
+    p = TrainingPipeline(store, registry, artifact_dir=tmp_path / "artifacts")
+    with pytest.raises(ValueError, match="test_size"):
+        p.train(test_size=1.2)
+    with pytest.raises(ValueError, match="num_boost_round"):
+        p.train(num_boost_round=0)
 
 
 def test_train_result_extractor_parses_json_lines_and_strict_cli(tmp_path: Path) -> None:

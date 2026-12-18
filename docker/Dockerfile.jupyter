@@ -18,19 +18,19 @@ ENV UV_LINK_MODE=copy \
 COPY --chown=50000:0 pyproject.toml uv.lock ./
 RUN mkdir -p /app/feature_repo/data /app/artifacts/models /app/notebooks && \
     chown -R 50000:0 /app && \
-    uv sync --frozen --no-dev --no-install-project --extra train
+    uv sync --frozen --no-cache --no-dev --no-install-project --extra train
 
 COPY --chown=50000:0 src ./src
 COPY --chown=50000:0 configs ./configs
 COPY --chown=50000:0 feature_repo ./feature_repo
 COPY --chown=50000:0 notebooks ./notebooks
 
-RUN uv sync --frozen --no-dev --no-editable --extra train && \
-    uv pip install --no-cache jupyterlab && \
+RUN uv sync --frozen --no-cache --no-dev --no-editable --extra train && \
+    uv pip install --no-cache "jupyterlab==4.3.5" && \
     chown -R 50000:0 /app
 
 USER 50000:0
 
 EXPOSE 8888
 
-CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--ServerApp.token=", "--ServerApp.password=", "--notebook-dir=/app/notebooks"]
+CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--notebook-dir=/app/notebooks"]

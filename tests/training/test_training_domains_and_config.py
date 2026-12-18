@@ -186,3 +186,27 @@ validation_gate:
     )
     with pytest.raises(ValueError, match="feature_groups"):
         load_training_config(bad_groups)
+
+    bad_rounds = tmp_path / "bad_rounds.yaml"
+    bad_rounds.write_text(
+        "store_type: batch\ndomain: credit\ntraining:\n  num_boost_round: 0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="num_boost_round"):
+        load_training_config(bad_rounds)
+
+    bad_fv = tmp_path / "bad_fv.yaml"
+    bad_fv.write_text(
+        "store_type: batch\ndomain: credit\nfeature_view_name: wrong_view\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="feature_view_name"):
+        load_training_config(bad_fv)
+
+    unknown_key = tmp_path / "unknown_key.yaml"
+    unknown_key.write_text(
+        "store_type: batch\ndomain: credit\nvalidation_gate:\n  min_roc_ac: 0.8\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unknown keys"):
+        load_training_config(unknown_key)

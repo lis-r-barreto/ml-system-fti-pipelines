@@ -135,6 +135,15 @@ def test_check_value_skew_detects_null_rate_inf_zshift_and_categorical_tvd() -> 
         for f in tvd_report.findings
     )
 
+    # 5. Nullable pandas extension dtypes with pd.NA should not crash
+    nullable_holdout = _balanced_split_df(40, seed=8)
+    nullable_holdout["loan_amount"] = pd.array(
+        nullable_holdout["loan_amount"].tolist(), dtype="Float64"
+    )
+    nullable_holdout.loc[0, "loan_amount"] = pd.NA
+    nullable_report = check_value_skew(train_df, nullable_holdout)
+    assert nullable_report.passed is True
+
 
 def test_evaluate_credit_risk_gate_passes_when_all_checks_succeed() -> None:
     holdout_df = _balanced_split_df(80, seed=10)
@@ -307,3 +316,29 @@ def test_evaluate_credit_risk_gate_blocks_quality_fairness_and_champion_regressi
     )
     assert tie_res.passed is True
     assert tie_res.champion_comparison_passed is True
+
+    # Empty or mismatched holdout inputs fail fairness instead of silently passing
+    empty_res = evaluate_credit_risk_gate(
+        holdout_df=holdout_df.iloc[:0],
+        y_true=np.array([], dtype=np.int64),
+        y_prob=np.array([], dtype=np.float64),
+        onnx_max_abs_diff=1e-7,
+        convergence_passed=True,
+        nan_inf_passed=True,
+        value_skew_passed=True,
+        serving_smoke_passed=True,
+    )
+    assert empty_res.passed is False
+    assert empty_res.fairness_passed is False
+
+    mismatch_res = evaluate_credit_risk_gate(
+        holdout_df=holdout_df,
+        y_true=y_true,
+        y_prob=_perfect_probs(y_true)[:-1],
+        onnx_max_abs_diff=1e-7,
+        convergence_passed=True,
+        nan_inf_passed=True,
+        value_skew_passed=True,
+        serving_smoke_passed=True,
+    )
+    assert mismatch_res.passed is False

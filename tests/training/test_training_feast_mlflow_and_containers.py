@@ -23,6 +23,7 @@ from fti_pipelines.shared.core.contracts import (
 from fti_pipelines.shared.core.preprocessor import TabularPreprocessor
 from fti_pipelines.shared.domains import FeatureDomain, FeatureStoreType
 from fti_pipelines.training import pipeline as training_pipeline_mod
+from fti_pipelines.training.domains import resolve_training_domain_spec
 from fti_pipelines.training.pipeline import run_training
 
 pytest.importorskip("lightgbm")
@@ -41,6 +42,8 @@ _FORBIDDEN_CONTAINER_TOKENS = (
     "financial_feature_store",
     "financial_training_pipeline",
     "--allow-root",
+    "--ServerApp.token=",
+    "--ServerApp.password=",
 )
 
 
@@ -188,16 +191,17 @@ def test_training_consumes_feast_store_and_registers_mlflow_models(
     assert "roc_auc" in registered.metrics
     assert "parity_passed" in registered.gate_flags
 
-    # Hydrated ONNX + TabularPreprocessor can score Feast rows directly
+    # Hydrated ONNX + TabularPreprocessor can score each domain's own Feast rows directly
+    spec = resolve_training_domain_spec(store_type, domain)
     preproc = TabularPreprocessor.load(registered.preprocessor_path)
     sess = ort.InferenceSession(registered.onnx_model_path)
     store = FeastFeatureStore(
         repo_path=repo_path, data_dir=data_dir, apply_on_init=False, read_only=True
     )
-    apps = store.read_feature_group("credit_applications").head(3)
+    spine = store.read_feature_group(spec.entity_group).head(3)
     joined = store.get_historical_features(
-        apps[["application_id", "customer_id", "event_timestamp"]],
-        ["customer_profiles", "card_window_aggs", "credit_applications"],
+        spine[[*spec.entity_keys, "event_timestamp"]],
+        spec.feature_groups,
     )
     probs = np.asarray(sess.run(None, {"input": preproc.transform_features(joined)})[1])[:, 1]
     assert probs.shape == (3,)
@@ -304,7 +308,9 @@ def test_training_and_jupyter_dockerfiles_use_train_extra_and_in_repo_paths() ->
     assert "libgomp1" in jupyter_dockerfile
     assert "USER 50000:0" in jupyter_dockerfile
     assert "--extra train" in jupyter_dockerfile
-    assert "jupyterlab" in jupyter_dockerfile
+    assert "jupyterlab==" in jupyter_dockerfile
+    assert "--no-cache" in train_dockerfile
+    assert "--no-cache" in jupyter_dockerfile
     assert "COPY --chown=50000:0 notebooks ./notebooks" in jupyter_dockerfile
     for token in _FORBIDDEN_CONTAINER_TOKENS:
         assert token not in jupyter_dockerfile
