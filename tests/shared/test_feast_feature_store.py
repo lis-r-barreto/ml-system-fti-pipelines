@@ -8,6 +8,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -435,3 +436,109 @@ def test_feast_store_supports_customer_keyed_credit_apps_long_ttl_and_custom_dat
     assert joined["home_ownership"].tolist() == ["RENT"]
     assert joined["loan_amount"].tolist() == [20000.0]
     assert joined["default_label"].tolist() == [1]
+
+
+def test_feast_store_backfill_replaces_window_idempotently_and_updates_online(
+    tmp_path: Path,
+) -> None:
+    store = FeastFeatureStore(tmp_path / "feast_repo")
+    schema_hash = CUSTOMER_PROFILES_CONTRACT.schema_hash()
+
+    store.write_feature_group(
+        "customer_profiles",
+        _profiles_with_future(),
+        schema_hash=schema_hash,
+    )
+    store.materialize(
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        datetime(2026, 1, 25, 0, 0, tzinfo=UTC),
+        feature_views=["customer_profiles"],
+    )
+
+    window_start = datetime(2026, 1, 10, 0, 0, tzinfo=UTC)
+    window_end = datetime(2026, 1, 20, 0, 0, tzinfo=UTC)
+    replacement = pd.DataFrame(
+        {
+            "customer_id": ["CUST-1", "CUST-1"],
+            "event_timestamp": pd.to_datetime(
+                ["2026-01-10T00:00:00Z", "2026-01-20T00:00:00Z"], utc=True
+            ).astype("datetime64[ns, UTC]"),
+            "age_years": np.array([33, 34], dtype=np.int64),
+            "income_annual": np.array([105000.0, 125000.0], dtype=np.float64),
+            "employment_years": np.array([6.0, 7.0], dtype=np.float64),
+            "home_ownership": ["MORTGAGE", "OWN"],
+            "tenure_months": np.array([36, 48], dtype=np.int64),
+            "num_active_cards": np.array([2, 3], dtype=np.int64),
+        }
+    )
+
+    first = store.write_feature_group(
+        "customer_profiles",
+        replacement,
+        schema_hash=schema_hash,
+        mode="backfill",
+        start_time=window_start,
+        end_time=window_end,
+    )
+    second = store.write_feature_group(
+        "customer_profiles",
+        replacement,
+        schema_hash=schema_hash,
+        mode="backfill",
+        start_time=window_start,
+        end_time=window_end,
+    )
+    assert first.rows_written == 2
+    assert first.total_rows == 4
+    assert second.total_rows == 4
+
+    rows = (
+        store.read_feature_group("customer_profiles")
+        .sort_values(["event_timestamp", "customer_id"])
+        .reset_index(drop=True)
+    )
+    assert len(rows) == 4
+    cust1 = rows.loc[rows["customer_id"] == "CUST-1"].sort_values("event_timestamp")
+    assert cust1["home_ownership"].tolist() == ["RENT", "MORTGAGE", "OWN"]
+    assert cust1["income_annual"].tolist() == [70000.0, 105000.0, 125000.0]
+
+    store.materialize(
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        datetime(2026, 1, 25, 0, 0, tzinfo=UTC),
+        feature_views=["customer_profiles"],
+    )
+    online = store.get_online_features([{"customer_id": "CUST-1"}], ["customer_profiles"])
+    assert online.loc[0, "home_ownership"] == "OWN"
+    assert float(online.loc[0, "income_annual"]) == 125000.0
+
+    # Empty incoming frame clears the window without breaking Arrow schema
+    cleared = store.write_feature_group(
+        "customer_profiles",
+        CUSTOMER_PROFILES_CONTRACT.empty_frame(),
+        schema_hash=schema_hash,
+        mode="backfill",
+        start_time=window_start,
+        end_time=window_end,
+    )
+    assert cleared.rows_written == 0
+    assert cleared.total_rows == 2
+
+    # Invalid backfill arguments fail before touching Parquet
+    with pytest.raises(ValueError, match="timezone-aware"):
+        store.write_feature_group(
+            "customer_profiles",
+            replacement,
+            schema_hash=schema_hash,
+            mode="backfill",
+            start_time=datetime(2026, 1, 10, 0, 0),
+            end_time=window_end,
+        )
+
+    bad_mode: Any = "invalid"
+    with pytest.raises(ValueError, match="Unsupported ingestion mode"):
+        store.write_feature_group(
+            "customer_profiles",
+            replacement,
+            schema_hash=schema_hash,
+            mode=bad_mode,
+        )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -234,3 +235,149 @@ def test_in_memory_store_get_online_features_returns_latest_values() -> None:
     assert len(online) == 1
     assert online.loc[0, "home_ownership"] == "OWN"
     assert float(online.loc[0, "tx_amount_mavg_7d"]) == 400.0
+
+
+def test_in_memory_store_backfill_replaces_window_idempotently_and_updates_online() -> None:
+    store = InMemoryFeatureStore()
+    schema_hash = CUSTOMER_PROFILES_CONTRACT.schema_hash()
+
+    initial = pd.DataFrame(
+        {
+            "customer_id": ["CUST-1", "CUST-1", "CUST-1"],
+            "event_timestamp": pd.to_datetime(
+                ["2026-01-01T00:00:00Z", "2026-01-10T00:00:00Z", "2026-01-20T00:00:00Z"],
+                utc=True,
+            ).astype("datetime64[ns, UTC]"),
+            "age_years": np.array([30, 31, 32], dtype=np.int64),
+            "income_annual": np.array([60000.0, 70000.0, 80000.0], dtype=np.float64),
+            "employment_years": np.array([4.0, 5.0, 6.0], dtype=np.float64),
+            "home_ownership": ["RENT", "MORTGAGE", "OWN"],
+            "tenure_months": np.array([12, 24, 36], dtype=np.int64),
+            "num_active_cards": np.array([1, 1, 2], dtype=np.int64),
+        }
+    )
+    store.write_feature_group("customer_profiles", initial, schema_hash=schema_hash)
+
+    window_start = datetime(2026, 1, 10, 0, 0, tzinfo=UTC)
+    window_end = datetime(2026, 1, 20, 0, 0, tzinfo=UTC)
+    corrected = pd.DataFrame(
+        {
+            "customer_id": ["CUST-1", "CUST-1"],
+            "event_timestamp": pd.to_datetime(
+                ["2026-01-10T00:00:00Z", "2026-01-20T00:00:00Z"], utc=True
+            ).astype("datetime64[ns, UTC]"),
+            "age_years": np.array([31, 32], dtype=np.int64),
+            "income_annual": np.array([75000.0, 99000.0], dtype=np.float64),
+            "employment_years": np.array([5.0, 6.0], dtype=np.float64),
+            "home_ownership": ["OWN", "OTHER"],
+            "tenure_months": np.array([24, 36], dtype=np.int64),
+            "num_active_cards": np.array([2, 3], dtype=np.int64),
+        }
+    )
+
+    first = store.write_feature_group(
+        "customer_profiles",
+        corrected,
+        schema_hash=schema_hash,
+        mode="backfill",
+        start_time=window_start,
+        end_time=window_end,
+    )
+    second = store.write_feature_group(
+        "customer_profiles",
+        corrected,
+        schema_hash=schema_hash,
+        mode="backfill",
+        start_time=window_start,
+        end_time=window_end,
+    )
+    assert first.rows_written == 2
+    assert first.total_rows == 3
+    assert second.total_rows == 3
+
+    stored = store.read_feature_group("customer_profiles").sort_values("event_timestamp")
+    assert stored["home_ownership"].tolist() == ["RENT", "OWN", "OTHER"]
+    assert stored["income_annual"].tolist() == [60000.0, 75000.0, 99000.0]
+
+    online = store.get_online_features([{"customer_id": "CUST-1"}], ["customer_profiles"])
+    assert online.loc[0, "home_ownership"] == "OTHER"
+    assert float(online.loc[0, "income_annual"]) == 99000.0
+
+    # Empty incoming frame clears the targeted window while preserving schema and outside rows
+    cleared = store.write_feature_group(
+        "customer_profiles",
+        CUSTOMER_PROFILES_CONTRACT.empty_frame(),
+        schema_hash=schema_hash,
+        mode="backfill",
+        start_time=window_start,
+        end_time=window_end,
+    )
+    assert cleared.rows_written == 0
+    assert cleared.total_rows == 1
+    remaining = store.read_feature_group("customer_profiles")
+    assert remaining["home_ownership"].tolist() == ["RENT"]
+
+
+def test_in_memory_store_validates_backfill_window_and_mode_arguments() -> None:
+    store = InMemoryFeatureStore()
+    schema_hash = CUSTOMER_PROFILES_CONTRACT.schema_hash()
+    profiles = _profiles_df()
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 1, 15, 0, 0, tzinfo=UTC)
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        store.write_feature_group(
+            "customer_profiles",
+            profiles,
+            schema_hash=schema_hash,
+            mode="backfill",
+            start_time=datetime(2026, 1, 1, 0, 0),
+            end_time=t1,
+        )
+
+    with pytest.raises(ValueError, match="start_time and end_time"):
+        store.write_feature_group(
+            "customer_profiles",
+            profiles,
+            schema_hash=schema_hash,
+            mode="backfill",
+            start_time=t0,
+        )
+
+    with pytest.raises(ValueError, match="start_time <= end_time"):
+        store.write_feature_group(
+            "customer_profiles",
+            profiles,
+            schema_hash=schema_hash,
+            mode="backfill",
+            start_time=t1,
+            end_time=t0,
+        )
+
+    with pytest.raises(ValueError, match="within"):
+        store.write_feature_group(
+            "customer_profiles",
+            profiles,
+            schema_hash=schema_hash,
+            mode="backfill",
+            start_time=t0,
+            end_time=datetime(2026, 1, 5, 0, 0, tzinfo=UTC),
+        )
+
+    with pytest.raises(ValueError, match="mode='backfill'"):
+        store.write_feature_group(
+            "customer_profiles",
+            profiles,
+            schema_hash=schema_hash,
+            mode="production",
+            start_time=t0,
+        )
+
+    bad_mode: Any = "incremental"
+    with pytest.raises(ValueError, match="Unsupported ingestion mode"):
+        store.write_feature_group(
+            "customer_profiles",
+            profiles,
+            schema_hash=schema_hash,
+            mode=bad_mode,
+        )

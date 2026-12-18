@@ -21,10 +21,12 @@ from feast.repo_config import load_repo_config
 from feast.types import Float64, Int64, String
 
 from fti_pipelines.shared.adapters._common import (
+    assert_timestamps_in_window,
     filter_by_time_bounds,
     normalize_entity_frame,
     normalize_utc_ns,
     prepare_write_frame,
+    replace_time_window,
     resolve_join_key,
     select_feature_columns,
     verify_schema_hash,
@@ -39,7 +41,12 @@ from fti_pipelines.shared.core.contracts import (
     FeatureGroupContract,
     FeatureGroupName,
 )
-from fti_pipelines.shared.ports.feature_store import SchemaMismatchError, WriteReceipt
+from fti_pipelines.shared.ports.feature_store import (
+    IngestionMode,
+    SchemaMismatchError,
+    WriteReceipt,
+    validate_backfill_window,
+)
 
 DEFAULT_FEAST_PROJECT = "financial_feature_store"
 _SCHEMA_HASHES_FILENAME = "_schema_hashes.json"
@@ -385,10 +392,22 @@ class FeastFeatureStore:
         df: pd.DataFrame,
         *,
         schema_hash: str,
+        mode: IngestionMode = "production",
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> WriteReceipt:
-        """Append unencoded rows to Offline Parquet and enforce `schema_hash`."""
+        """Write unencoded rows to Offline Parquet, enforcing `schema_hash` and `mode`."""
+        window = validate_backfill_window(mode, start_time, end_time)
         contract = FEATURE_GROUP_CONTRACTS[group_name]
         ordered = prepare_write_frame(group_name, df)
+        if window is not None:
+            assert_timestamps_in_window(
+                ordered,
+                contract.timestamp_col,
+                start_ts=window[0],
+                end_ts=window[1],
+                group_name=group_name,
+            )
 
         hashes = self._load_schema_hashes()
         existing_hash = hashes.get(group_name)
@@ -405,7 +424,24 @@ class FeastFeatureStore:
                     f"Existing Parquet schema for '{group_name}' at {parquet_path} "
                     "does not match canonical FeatureGroupContract."
                 )
-            combined_table = pa.concat_tables([existing_table, new_table])
+            if window is not None:
+                existing_df = cast(pd.DataFrame, existing_table.to_pandas())
+                existing_df = existing_df.loc[:, list(contract.all_columns())]
+                existing_df[contract.timestamp_col] = normalize_utc_ns(
+                    existing_df[contract.timestamp_col]
+                )
+                combined_df = replace_time_window(
+                    existing_df,
+                    ordered,
+                    contract.timestamp_col,
+                    start_ts=window[0],
+                    end_ts=window[1],
+                )
+                combined_table = pa.Table.from_pandas(
+                    combined_df, schema=arrow_schema, preserve_index=False
+                )
+            else:
+                combined_table = pa.concat_tables([existing_table, new_table])
         else:
             combined_table = new_table
 
