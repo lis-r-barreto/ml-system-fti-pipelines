@@ -170,6 +170,7 @@ jobs:
       - name: Validate Conventional Branch 1.0.0
         env:
           HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          ALLOW_DEPENDABOT: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' }}
         run: bash .github/scripts/validate_branch.sh "$HEAD_BRANCH"
       - name: Ensure local GitFlow refs exist for workflow tests
         run: |

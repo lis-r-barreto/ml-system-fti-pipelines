@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 FEATURE_BRANCH_RE = re.compile(r"^feature/[a-z0-9]+(-[a-z0-9]+)*$")
+DEPENDABOT_BRANCH_RE = re.compile(
+    r"^dependabot/(?:uv|github_actions)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"
+)
 SEMVER_RE = re.compile(
     r"^v(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\.(?P<patch>0|[1-9][0-9]*)$"
 )
@@ -37,15 +40,25 @@ FOOTER_LINE_RE = re.compile(r"^(?P<token>BREAKING CHANGE|[A-Za-z0-9-]+)(?::\s|\s
 MERGE_HEADER_RE = re.compile(
     r"^Merge (?:pull request #|branch '|remote-tracking branch '|[0-9a-f]{7,} into [0-9a-f]{7,})"
 )
-_RELEASE_BRANCH_REF_RE = re.compile(
-    r"release/(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+_RELEASE_MERGE_HEADER_RE = re.compile(
+    r"^Merge (?:pull request #\d+ from [^/\s]+/|branch ')release/"
+    r"(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:'|\b)"
 )
 _RELEASE_TITLE_RE = re.compile(
-    r"^chore\(release\):\s+release\s+(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$"
+    r"^chore\(release\):\s+release\s+(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+    r"(?:\s+\(#[0-9]+\))?$"
 )
 
 
-BranchType = Literal["feature", "release", "protected", "invalid"]
+BranchType = Literal["feature", "release", "protected", "dependabot", "invalid"]
+
+
+def _is_valid_dependabot_branch(branch: str) -> bool:
+    """Return True if `branch` is a safe Dependabot branch for supported ecosystems."""
+    if not DEPENDABOT_BRANCH_RE.fullmatch(branch):
+        return False
+    segments = branch.split("/")[2:]
+    return all(seg not in {".", ".."} and ".." not in seg for seg in segments)
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,7 @@ def validate_branch_name(
     *,
     allow_release: bool = False,
     allow_protected: bool = False,
+    allow_dependabot: bool = False,
 ) -> BranchValidationResult:
     """Validate a branch name against Conventional Branch 1.0.0 and feature-only dev rules."""
     if not branch:
@@ -94,6 +108,24 @@ def validate_branch_name(
             branch=branch,
             branch_type="feature",
             reason="ok",
+        )
+
+    if _is_valid_dependabot_branch(branch):
+        if allow_dependabot:
+            return BranchValidationResult(
+                valid=True,
+                branch=branch,
+                branch_type="dependabot",
+                reason="ok",
+            )
+        return BranchValidationResult(
+            valid=False,
+            branch=branch,
+            branch_type="dependabot",
+            reason=(
+                f"Dependabot branch '{branch}' is managed by Dependabot PR automation, "
+                "not local dev."
+            ),
         )
 
     if RELEASE_BRANCH_RE.fullmatch(branch):
@@ -432,7 +464,7 @@ def extract_release_version_from_commit(message: str) -> str | None:
     """Extract a `vX.Y.Z` release tag from a release merge or squash commit message."""
     for raw_line in message.splitlines():
         line = raw_line.strip()
-        branch_match = _RELEASE_BRANCH_REF_RE.search(line)
+        branch_match = _RELEASE_MERGE_HEADER_RE.match(line)
         if branch_match:
             return SemVer.parse(branch_match.group(1)).format()
         title_match = _RELEASE_TITLE_RE.fullmatch(line)
@@ -478,7 +510,7 @@ def plan_develop_to_release_pr(
         released_versions.append(SemVer.parse(merged_branch.removeprefix("release/")))
     for main_msg in main_commit_messages:
         extracted = extract_release_version_from_commit(main_msg)
-        if extracted is not None and f"release/{extracted}" not in open_promotion_release_branches:
+        if extracted is not None:
             released_versions.append(SemVer.parse(extracted))
     effective_released = max(released_versions) if released_versions else None
 

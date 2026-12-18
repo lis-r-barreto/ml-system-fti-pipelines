@@ -77,8 +77,18 @@ def test_dependabot_monitors_uv_and_github_actions() -> None:
     dependabot_path = GITHUB_DIR / "dependabot.yml"
     assert dependabot_path.is_file()
     data = _load_yaml(dependabot_path)
-    ecosystems = {entry["package-ecosystem"] for entry in data.get("updates", [])}
-    assert {"uv", "github-actions"}.issubset(ecosystems)
+    updates = data.get("updates", [])
+    by_ecosystem = {entry["package-ecosystem"]: entry for entry in updates}
+    assert {"uv", "github-actions"}.issubset(by_ecosystem)
+    assert by_ecosystem["uv"]["target-branch"] == "develop"
+    assert by_ecosystem["github-actions"]["target-branch"] == "develop"
+
+    ignored = {
+        item["dependency-name"]: item["versions"]
+        for item in by_ecosystem["uv"].get("ignore", [])
+    }
+    assert ignored.get("pandas") == [">=3.0.0"]
+    assert ignored.get("pandas-stubs") == [">=3.0.0"]
 
 
 def test_github_scripts_syntax_and_safety_invariants() -> None:
@@ -99,6 +109,15 @@ def test_github_scripts_syntax_and_safety_invariants() -> None:
     for cjs_path in cjs_files:
         text = cjs_path.read_text(encoding="utf-8")
         assert "financial_feature_store" not in text, f"Legacy import left in {cjs_path.name}"
+        for forbidden in (
+            "repos.merge",
+            "createWorkflowDispatch",
+            "listMatchingRefs",
+            "auto_merge",
+        ):
+            assert forbidden not in text, (
+                f"Forbidden automation pattern {forbidden!r} in {cjs_path.name}"
+            )
         if node_bin is not None:
             node_check = subprocess.run(
                 [node_bin, "--check", str(cjs_path)],
@@ -108,8 +127,30 @@ def test_github_scripts_syntax_and_safety_invariants() -> None:
             )
             assert node_check.returncode == 0, node_check.stderr
 
-    apply_script = (GITHUB_DIR / "scripts" / "apply_pr_plan.cjs").read_text(encoding="utf-8")
-    assert "auto_merge" not in apply_script
+    tag_script = (GITHUB_DIR / "scripts" / "tag_release.cjs").read_text(encoding="utf-8")
+    assert "getRef" in tag_script
+    assert "getReleaseByTag" in tag_script
+
+    dep_branch = "dependabot/uv/prometheus-client-0.26.0"
+    disallowed = subprocess.run(
+        ["bash", str(branch_script), dep_branch],
+        cwd=REPO_ROOT,
+        env={**os.environ, "ALLOW_DEPENDABOT": "false"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert disallowed.returncode == 1
+
+    allowed = subprocess.run(
+        ["bash", str(branch_script), dep_branch],
+        cwd=REPO_ROOT,
+        env={**os.environ, "ALLOW_DEPENDABOT": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert allowed.returncode == 0, allowed.stderr
 
 
 def test_ci_workflow_runs_modular_monolith_checks_and_no_legacy_refs() -> None:
@@ -170,6 +211,17 @@ def test_pr_automation_jobs_support_custom_token_with_fallback() -> None:
     expected_token = "${{ secrets.PR_AUTOMATION_TOKEN || github.token }}"
 
     ci_data = _load_yaml(GITHUB_DIR / "workflows" / "ci.yml")
+    branch_step = next(
+        step
+        for step in ci_data["jobs"]["governance-and-quality"]["steps"]
+        if step.get("name") == "Validate Conventional Branch 1.0.0"
+    )
+    expected_allow_dependabot = (
+        "${{ github.event_name == 'pull_request' "
+        "&& github.event.pull_request.user.login == 'dependabot[bot]' }}"
+    )
+    assert branch_step["env"]["ALLOW_DEPENDABOT"] == expected_allow_dependabot
+
     open_develop_pr_steps = ci_data["jobs"]["open-develop-pr"]["steps"]
     expected_feature_step = (
         "Idempotently open or update feature -> develop PR (auto-merge disabled)"
@@ -184,17 +236,19 @@ def test_pr_automation_jobs_support_custom_token_with_fallback() -> None:
     promo_data = _load_yaml(GITHUB_DIR / "workflows" / "pr-promotion.yml")
     promo_jobs = promo_data["jobs"]
 
+    develop_to_release_job = promo_jobs["develop-to-release"]
+    assert develop_to_release_job["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+    }
     develop_to_release_step = next(
         step
-        for step in promo_jobs["develop-to-release"]["steps"]
+        for step in develop_to_release_job["steps"]
         if step.get("name")
         == "Compute SemVer and open or update develop -> release PR (auto-merge disabled)"
     )
     assert develop_to_release_step["with"]["github-token"] == expected_token
-    assert (
-        develop_to_release_step["env"]["HAS_PR_AUTOMATION_TOKEN"]
-        == "${{ secrets.PR_AUTOMATION_TOKEN != '' }}"
-    )
+    assert "HAS_PR_AUTOMATION_TOKEN" not in develop_to_release_step.get("env", {})
 
     release_to_main_step = next(
         step
@@ -210,8 +264,3 @@ def test_pr_automation_jobs_support_custom_token_with_fallback() -> None:
         if step.get("name") == "Idempotently open or update main -> develop back-merge PR"
     )
     assert main_to_develop_step["with"]["github-token"] == expected_token
-
-    promote_script = (GITHUB_DIR / "scripts" / "promote_develop_to_release.cjs").read_text(
-        encoding="utf-8"
-    )
-    assert "HAS_PR_AUTOMATION_TOKEN" in promote_script
