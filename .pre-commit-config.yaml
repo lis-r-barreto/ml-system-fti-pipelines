@@ -1,0 +1,85 @@
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+  - pre-push
+
+repos:
+  - repo: local
+    hooks:
+      - id: validate-branch
+        name: validate conventional branch name
+        entry: bash -c 'branch=$(git symbolic-ref --short HEAD 2>/dev/null || true); [ -z "$branch" ] || uv run --no-sync fti-gitflow validate-branch --branch "$branch"'
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: ruff-check
+        name: ruff lint
+        entry: uv run --no-sync ruff check src tests feature_repo
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: mypy-strict
+        name: mypy strict type check
+        entry: uv run --no-sync mypy src/
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: import-linter
+        name: modular monolith import-linter
+        entry: uv run --no-sync lint-imports
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: ci-and-boundary-tests
+        name: workflow and module boundary tests
+        entry: uv run --no-sync pytest tests/shared/test_ci_workflows.py tests/architecture/test_module_boundaries.py -q
+        language: system
+        files: ^(\.github/|pyproject\.toml|src/fti_pipelines/|tests/shared/test_ci_workflows\.py|tests/architecture/test_module_boundaries\.py|\.pre-commit-config\.yaml$)
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: conventional-commits
+        name: conventional commits 1.0.0 check
+        entry: bash -c 'uv run --no-sync fti-gitflow validate-commits --message "$(cat "$1")"' --
+        language: system
+        always_run: true
+        stages: [commit-msg]
+
+      - id: validate-branch-push
+        name: block direct push from protected branches
+        entry: bash -c 'branch=$(git symbolic-ref --short HEAD 2>/dev/null || true); [ -z "$branch" ] || uv run --no-sync fti-gitflow validate-branch --branch "$branch"'
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: pytest-full
+        name: pytest full suite
+        entry: uv run --no-sync pytest -q
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: act-ci-dryrun
+        name: act github actions dry-run
+        entry: >-
+          bash -c 'act_bin=$(command -v act || echo "$HOME/.local/bin/act");
+          if [ ! -x "$act_bin" ]; then
+          echo "act not found; install nektos/act to test GitHub Actions locally." >&2; exit 1;
+          fi;
+          "$act_bin" push -W .github/workflows/ci.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest --list >/dev/null &&
+          "$act_bin" push -W .github/workflows/pr-promotion.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest --list >/dev/null &&
+          "$act_bin" push -W .github/workflows/ci.yml -j governance-and-quality -P ubuntu-latest=catthehacker/ubuntu:act-latest --dryrun'
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]

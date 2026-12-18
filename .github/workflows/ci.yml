@@ -1,0 +1,230 @@
+name: CI - Quality Gate, Security Hygiene & Feature PR
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - "develop"
+      - "release/v*"
+      - "main"
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+    branches:
+      - "develop"
+      - "release/v*"
+      - "main"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect-changes:
+    name: Detect Changed FTI Modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      shared: ${{ steps.filter.outputs.shared }}
+      feature: ${{ steps.filter.outputs.feature }}
+      training: ${{ steps.filter.outputs.training }}
+      inference: ${{ steps.filter.outputs.inference }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            shared:
+              - 'src/fti_pipelines/shared/**'
+              - 'feature_repo/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'tests/shared/**'
+              - 'tests/architecture/**'
+            feature:
+              - 'src/fti_pipelines/feature/**'
+              - 'dags/**'
+              - 'tests/feature/**'
+            training:
+              - 'src/fti_pipelines/training/**'
+              - 'configs/**'
+              - 'notebooks/**'
+              - 'tests/training/**'
+            inference:
+              - 'src/fti_pipelines/inference/**'
+              - 'monitoring/**'
+              - 'tests/inference/**'
+            workflows:
+              - '.github/**'
+
+  pr-commit-lint:
+    name: Conventional PR Title Lint
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra dev"
+      - name: Validate Conventional PR Title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uv run fti-gitflow validate-commits --pr-title "$PR_TITLE"
+
+  workflow-audit:
+    name: Workflow Security Audit (actionlint + zizmor)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.workflows == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and run actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint
+      - name: Audit workflows with zizmor (offline)
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          collect: workflows
+          online-audits: "false"
+          advanced-security: "false"
+          annotations: "true"
+          min-severity: high
+
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-scan:
+    name: Dependency Scan (OSV-Scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run OSV-Scanner on uv.lock (audit mode)
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: "--lockfile=uv.lock"
+
+  governance-and-quality:
+    name: Governance, Lint, Typecheck, Boundaries & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra feature --extra dev"
+      - name: Validate Conventional Branch 1.0.0
+        env:
+          HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+        run: bash .github/scripts/validate_branch.sh "$HEAD_BRANCH"
+      - name: Ensure local GitFlow refs exist for workflow tests
+        run: |
+          for b in main develop feature/migrate-fti-pipelines; do
+            if ! git show-ref --verify --quiet "refs/heads/$b" && git show-ref --verify --quiet "refs/remotes/origin/$b"; then
+              git branch "$b" "origin/$b"
+            fi
+          done
+      - name: Run ruff, mypy, import-linter, and pytest
+        run: |
+          set -euo pipefail
+          uv run ruff check src tests feature_repo
+          uv run mypy src/
+          uv run lint-imports
+          uv run pytest -q
+      - name: Publish CI Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### FTI Quality Gate Summary"
+            echo "| Check | Status |"
+            echo "| --- | --- |"
+            echo "| Ruff + Mypy (strict) + Import-Linter + Pytest | \`${JOB_STATUS}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  open-develop-pr:
+    name: "Open PR: feature/* -> develop (manual merge)"
+    needs: [governance-and-quality, secret-scan, workflow-audit]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/heads/feature/') &&
+      needs.governance-and-quality.result == 'success' &&
+      needs.secret-scan.result == 'success' &&
+      (needs.workflow-audit.result == 'success' || needs.workflow-audit.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra dev"
+      - name: Idempotently open or update feature -> develop PR (auto-merge disabled)
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "feature-to-develop" });
