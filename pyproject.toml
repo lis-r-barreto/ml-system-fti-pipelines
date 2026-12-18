@@ -71,11 +71,15 @@ warn_unused_configs = true
 [[tool.mypy.overrides]]
 module = [
     "joblib",
+    "onnxmltools",
+    "onnxmltools.*",
+    "onnxruntime",
     "pandera",
     "pandera.*",
     "pyarrow",
     "pyarrow.*",
     "sklearn.*",
+    "yaml",
 ]
 ignore_missing_imports = true
 
