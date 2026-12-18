@@ -19,6 +19,7 @@ feature = [
 ]
 train = [
     "ml-system-fti-pipelines[feature]",
+    "joblib>=1.4",
     "lightgbm>=4.5",
     "mlflow>=2.17",
     "onnxmltools>=1.12",
@@ -69,10 +70,12 @@ warn_unused_configs = true
 
 [[tool.mypy.overrides]]
 module = [
+    "joblib",
     "pandera",
     "pandera.*",
     "pyarrow",
     "pyarrow.*",
+    "sklearn.*",
 ]
 ignore_missing_imports = true
 
