@@ -3,18 +3,18 @@
 const { execFileSync } = require("node:child_process");
 const { applyPrPlan } = require("./apply_pr_plan.cjs");
 
-function gitFetchArgs(fetchArgs) {
+function gitAuthArgs(gitArgs) {
   const token = process.env.GITHUB_TOKEN;
   if (!token) {
-    return fetchArgs;
+    return gitArgs;
   }
   const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
-  return ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`, ...fetchArgs];
+  return ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`, ...gitArgs];
 }
 
-function parseSemver(branch) {
-  return branch
-    .replace(/^release\/v/, "")
+function parseSemver(versionOrBranch) {
+  return versionOrBranch
+    .replace(/^(?:release\/)?v/, "")
     .split(".")
     .map((n) => Number.parseInt(n, 10));
 }
@@ -28,11 +28,11 @@ function cmpSemver(a, b) {
   return 0;
 }
 
-function resolveLatestMainTag() {
+function resolveLatestRepoTag() {
   try {
     const tagsRaw = execFileSync(
       "git",
-      ["tag", "--merged", "origin/main", "--list", "v*", "--sort=-v:refname"],
+      ["tag", "--list", "v*", "--sort=-v:refname"],
       { encoding: "utf8" },
     );
     return (
@@ -46,24 +46,37 @@ function resolveLatestMainTag() {
   }
 }
 
+function remoteBranchExists(branch) {
+  const out = execFileSync(
+    "git",
+    gitAuthArgs(["ls-remote", "--heads", "origin", `refs/heads/${branch}`]),
+    { encoding: "utf8" },
+  );
+  return out.trim().length > 0;
+}
+
 async function runDevelopToRelease({ github, core, context }) {
   const { owner, repo } = context.repo;
 
   execFileSync(
     "git",
-    gitFetchArgs(["fetch", "origin", "+refs/heads/*:refs/remotes/origin/*", "--tags"]),
+    gitAuthArgs(["fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "--tags"]),
     { stdio: "inherit" },
   );
 
-  const latestTag = resolveLatestMainTag();
+  const latestTag = resolveLatestRepoTag();
 
-  const { data: refs } = await github.rest.git.listMatchingRefs({
-    owner,
-    repo,
-    ref: "heads/release/v",
-  });
-  const existingReleases = refs.map((item) => item.ref.replace("refs/heads/", ""));
+  const existingRaw = execFileSync(
+    "git",
+    ["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/release/v*"],
+    { encoding: "utf8" },
+  );
+  const existingReleases = existingRaw
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^origin\//, ""))
+    .filter(Boolean);
 
+  const mainSha = execFileSync("git", ["rev-parse", "origin/main"], { encoding: "utf8" }).trim();
   const mergedRaw = execFileSync(
     "git",
     ["branch", "-r", "--merged", "origin/main", "--list", "origin/release/v*"],
@@ -72,7 +85,14 @@ async function runDevelopToRelease({ github, core, context }) {
   const mergedReleases = mergedRaw
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^origin\//, ""))
-    .filter(Boolean);
+    .filter((branch) => {
+      if (!branch) return false;
+      const tipSha = execFileSync("git", ["rev-parse", `origin/${branch}`], {
+        encoding: "utf8",
+      }).trim();
+      // Exclude empty release branches pointing at the exact same commit as main.
+      return tipSha !== mainSha;
+    });
 
   const { data: openPrs } = await github.rest.pulls.list({
     owner,
@@ -82,7 +102,10 @@ async function runDevelopToRelease({ github, core, context }) {
   });
 
   const unmergedReleases = existingReleases
-    .filter((branch) => !mergedReleases.includes(branch))
+    .filter(
+      (branch) =>
+        !mergedReleases.includes(branch) && (!latestTag || cmpSemver(branch, latestTag) > 0),
+    )
     .sort(cmpSemver);
   const activeRelease = unmergedReleases.at(-1);
 
@@ -127,68 +150,24 @@ async function runDevelopToRelease({ github, core, context }) {
     return;
   }
 
-  if (activeRelease && plan.base === activeRelease && plan.action === "create") {
-    try {
-      const mergeResp = await github.rest.repos.merge({
-        owner,
-        repo,
-        base: activeRelease,
-        head: "develop",
-        commit_message: `chore(release): merge develop into ${activeRelease}`,
-      });
-      if (mergeResp.status === 201) {
-        await github.rest.actions.createWorkflowDispatch({
-          owner,
-          repo,
-          workflow_id: "pr-promotion.yml",
-          ref: activeRelease,
-        });
-      }
-      core.info(`Accumulated develop into existing ${activeRelease}; keeping single release -> main PR.`);
-      return;
-    } catch (err) {
-      if (err.status !== 409) {
-        throw err;
-      }
-      core.warning(`Merge conflict accumulating develop into ${activeRelease}; falling back to PR.`);
-    }
-  }
-
   if (plan.create_base_from_ref) {
-    const { data: mainRef } = await github.rest.git.getRef({
-      owner,
-      repo,
-      ref: `heads/${plan.create_base_from_ref}`,
-    });
-    try {
-      await github.rest.git.createRef({
-        owner,
-        repo,
-        ref: `refs/heads/${plan.base}`,
-        sha: mainRef.object.sha,
-      });
-    } catch (err) {
-      const alreadyExists =
-        err.status === 422 && /reference already exists/i.test(String(err.message ?? ""));
-      if (alreadyExists) {
-        core.info(`Release branch ${plan.base} already exists; continuing.`);
-      } else {
-        core.error(`Failed to create release branch ${plan.base}: ${err.message}`);
-        throw err;
-      }
+    if (remoteBranchExists(plan.base)) {
+      core.info(`Release branch ${plan.base} already exists; continuing.`);
+    } else {
+      execFileSync(
+        "git",
+        gitAuthArgs([
+          "push",
+          "origin",
+          `refs/remotes/origin/${plan.create_base_from_ref}:refs/heads/${plan.base}`,
+        ]),
+        { stdio: "inherit" },
+      );
+      core.info(`Created release branch ${plan.base} from ${plan.create_base_from_ref}.`);
     }
   }
 
-  try {
-    await github.rest.git.getRef({
-      owner,
-      repo,
-      ref: `heads/${plan.base}`,
-    });
-  } catch (err) {
-    if (err.status !== 404) {
-      throw err;
-    }
+  if (!remoteBranchExists(plan.base)) {
     throw new Error(
       `Promotion PR base branch '${plan.base}' does not exist; cannot open PR from '${plan.head}'.`,
     );

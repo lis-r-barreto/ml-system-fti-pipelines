@@ -21,7 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -37,6 +36,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
+          github-token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
           script: |
             const { runDevelopToRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_develop_to_release.cjs`);
             await runDevelopToRelease({ github, core, context });
@@ -62,6 +62,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
+          github-token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
           script: |
             const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
             await runStagePromotion({ github, core, context, stage: "release-to-main" });
@@ -95,6 +96,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
+          github-token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
           script: |
             const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
             await runStagePromotion({ github, core, context, stage: "main-to-develop" });
