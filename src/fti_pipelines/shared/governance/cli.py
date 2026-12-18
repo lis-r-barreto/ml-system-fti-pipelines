@@ -71,6 +71,7 @@ def _run_validate_branch(args: argparse.Namespace) -> int:
         args.branch,
         allow_release=args.allow_release,
         allow_protected=args.allow_protected,
+        allow_dependabot=args.allow_dependabot,
     )
     if not result.valid:
         print(result.reason, file=sys.stderr)
@@ -182,6 +183,7 @@ def _build_parser() -> argparse.ArgumentParser:
     branch_parser.add_argument("--branch", required=True)
     branch_parser.add_argument("--allow-release", action="store_true")
     branch_parser.add_argument("--allow-protected", action="store_true")
+    branch_parser.add_argument("--allow-dependabot", action="store_true")
 
     commits_parser = subparsers.add_parser("validate-commits")
     commits_parser.add_argument("--pr-title", default=None)
