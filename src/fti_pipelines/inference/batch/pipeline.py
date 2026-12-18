@@ -22,6 +22,7 @@ from fti_pipelines.inference.batch.credit_risk_scorer import (
     resolve_batch_collaborators,
     run_batch_inference,
     verify_feature_store_schemas,
+    verify_model_lineage,
 )
 from fti_pipelines.inference.domains import InferenceDomainSpec, resolve_inference_domain_spec
 from fti_pipelines.inference.model_loader import ModelLoader
@@ -44,13 +45,18 @@ def run_domain_batch_inference(
     mlflow_experiment: str = "fti_pipelines",
     mlflow_environment: str = "local",
     mlflow_artifact_cache_dir: str | Path | None = None,
-    model_resolution: ModelResolutionMode = "latest",
+    model_resolution: ModelResolutionMode = "champion_or_latest",
     feature_store: FeatureStore | None = None,
     model_registry: ModelRegistry | None = None,
     prediction_sink: PredictionSink | None = None,
 ) -> dict[str, object]:
-    """Run batch ONNX scoring for any registered `(store_type, domain)` pair."""
+    """Run batch ONNX scoring for any registered batch `(store_type, domain)` pair."""
     spec: InferenceDomainSpec = resolve_inference_domain_spec(store_type, domain)
+    if spec.serving_mode != "batch" or spec.ai_system_class != "batch":
+        raise ValueError(
+            f"Domain {spec.store_type}/{spec.domain} ({spec.model_name}) is configured for "
+            f"{spec.serving_mode!r} serving, not batch inference."
+        )
     resolved_output_dir = Path(output_dir) if output_dir is not None else spec.output_dir
 
     if spec.store_type == "batch" and spec.domain == "credit":
@@ -89,6 +95,13 @@ def run_domain_batch_inference(
 
     loader = ModelLoader(resolved_registry, resolution_mode=model_resolution)
     bundle = loader.get_model(spec.model_name)
+    verify_model_lineage(
+        feature_view_name=bundle.feature_view_name,
+        feature_view_version=bundle.feature_view_version,
+        feature_schema_hash=bundle.feature_schema_hash,
+        expected_view_name=spec.feature_view_name,
+        feature_groups=spec.feature_groups,
+    )
 
     source_df = resolved_store.read_feature_group(spec.entity_group)
     if source_df.empty:
@@ -242,7 +255,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model-resolution",
         choices=["champion", "latest", "champion_or_latest"],
-        default=os.environ.get("MODEL_RESOLUTION_MODE", "latest"),
+        default=os.environ.get("MODEL_RESOLUTION_MODE", "champion_or_latest"),
     )
     parser.add_argument(
         "--mlflow-tracking-uri",

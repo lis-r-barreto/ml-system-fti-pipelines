@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -317,6 +317,36 @@ def verify_feature_store_schemas(
             )
 
 
+def verify_model_lineage(
+    *,
+    feature_view_name: str,
+    feature_view_version: str,
+    feature_schema_hash: str,
+    expected_view_name: str,
+    expected_view_version: str | None = None,
+    feature_groups: Sequence[FeatureGroupName],
+) -> None:
+    """Verify a resolved model's feature view and combined schema hash against contracts."""
+    if feature_view_name != expected_view_name:
+        raise ValueError(
+            "Model feature_view_name mismatch: "
+            f"expected {expected_view_name!r}, got {feature_view_name!r}."
+        )
+    if expected_view_version is not None and feature_view_version != expected_view_version:
+        raise ValueError(
+            "Model feature_view_version mismatch: "
+            f"expected {expected_view_version!r}, got {feature_view_version!r}."
+        )
+    expected_combined_hash = compute_combined_schema_hash(
+        [FEATURE_GROUP_CONTRACTS[group] for group in feature_groups]
+    )
+    if feature_schema_hash != expected_combined_hash:
+        raise SchemaMismatchError(
+            "Model feature_schema_hash mismatch: "
+            f"expected {expected_combined_hash!r}, got {feature_schema_hash!r}."
+        )
+
+
 def resolve_batch_collaborators(
     *,
     repo_path: str | Path,
@@ -545,26 +575,14 @@ class CreditRiskBatchScorer:
                 f"Champion preprocessor artifact not found: {preprocessor_path}"
             )
 
-        if champion.feature_view_name != self.config.feature_view_name:
-            raise ValueError(
-                "Champion feature_view_name mismatch: "
-                f"expected {self.config.feature_view_name!r}, got {champion.feature_view_name!r}."
-            )
-        if champion.feature_view_version != self.config.feature_view_version:
-            raise ValueError(
-                "Champion feature_view_version mismatch: "
-                f"expected {self.config.feature_view_version!r}, "
-                f"got {champion.feature_view_version!r}."
-            )
-
-        expected_combined_hash = compute_combined_schema_hash(
-            [FEATURE_GROUP_CONTRACTS[group] for group in self.config.feature_groups]
+        verify_model_lineage(
+            feature_view_name=champion.feature_view_name,
+            feature_view_version=champion.feature_view_version,
+            feature_schema_hash=champion.feature_schema_hash,
+            expected_view_name=self.config.feature_view_name,
+            expected_view_version=self.config.feature_view_version,
+            feature_groups=self.config.feature_groups,
         )
-        if champion.feature_schema_hash != expected_combined_hash:
-            raise SchemaMismatchError(
-                "Champion feature_schema_hash mismatch: "
-                f"expected {expected_combined_hash!r}, got {champion.feature_schema_hash!r}."
-            )
 
         verify_feature_store_schemas(self.feature_store, self.config.feature_groups)
 
@@ -776,8 +794,6 @@ def run_batch_inference(
         output_dir_override=output_dir,
         model_name_override=model_name,
     )
-    if model_name is not None and model_name != config.model_name:
-        config = replace(config, model_name=model_name)
 
     resolved_store, resolved_registry = resolve_batch_collaborators(
         repo_path=repo_path,

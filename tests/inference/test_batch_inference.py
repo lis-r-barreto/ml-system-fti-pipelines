@@ -3,19 +3,27 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+from fti_pipelines.inference.batch import credit_risk_scorer as scorer_mod
+from fti_pipelines.inference.batch import pipeline as batch_pipeline_mod
 from fti_pipelines.inference.batch.credit_risk_scorer import (
     CreditRiskBatchScorer,
     assign_risk_band,
     load_credit_risk_config,
 )
 from fti_pipelines.inference.batch.pipeline import run_domain_batch_inference
-from fti_pipelines.shared.adapters import InMemoryFeatureStore, InMemoryModelRegistry
+from fti_pipelines.shared.adapters import (
+    FeastFeatureStore,
+    InMemoryFeatureStore,
+    InMemoryModelRegistry,
+    MlflowModelRegistry,
+)
 from fti_pipelines.shared.core.contracts import (
     BATCH_CREDIT_RISK_OUTPUT_COLUMNS,
     RISK_BAND_VALUES,
@@ -165,3 +173,127 @@ def test_batch_scorer_rejects_missing_champion_or_schema_mismatch(tmp_path: Path
             feature_store=empty_store,
             model_registry=registry,
         )
+
+    # Rejects real-time domain in batch pipeline
+    with pytest.raises(ValueError, match="not batch inference"):
+        run_domain_batch_inference(
+            store_type="real_time",
+            domain="fraud",
+            output_dir=tmp_path / "predictions" / "fraud_rt",
+            feature_store=store,
+            model_registry=registry,
+        )
+
+    # Rejects mismatched model feature_schema_hash in non-credit batch pipeline
+    bad_registry = InMemoryModelRegistry()
+    good_model = register_synthetic_model(
+        store,
+        bad_registry,
+        tmp_path / "bad_hash_models",
+        store_type="batch",
+        domain="fraud",
+        promote=False,
+    )
+    drifted_registry = InMemoryModelRegistry()
+    drifted_registry.register_challenger(replace(good_model, version=0, feature_schema_hash="bad"))
+    with pytest.raises(SchemaMismatchError, match="feature_schema_hash mismatch"):
+        run_domain_batch_inference(
+            store_type="batch",
+            domain="fraud",
+            output_dir=tmp_path / "predictions" / "fraud_bad",
+            model_resolution="latest",
+            feature_store=store,
+            model_registry=drifted_registry,
+        )
+
+
+def test_batch_cli_entrypoints_execute_with_feast_and_mlflow(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo_path = tmp_path / "feature_repo"
+    data_dir = tmp_path / "feast_data"
+    tracking_uri = f"sqlite:///{(tmp_path / 'mlflow.db').resolve()}"
+
+    rw_store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
+    apps = populate_feature_store(rw_store, num_customers=15, num_apps=20, seed=31)
+    rw_registry = MlflowModelRegistry(tracking_uri=tracking_uri, experiment_name="cli_batch_test")
+    register_synthetic_model(
+        rw_store,
+        rw_registry,
+        tmp_path / "models",
+        store_type="batch",
+        domain="credit",
+        promote=True,
+        run_id_suffix="credit",
+    )
+    register_synthetic_model(
+        rw_store,
+        rw_registry,
+        tmp_path / "models",
+        store_type="batch",
+        domain="churn",
+        promote=True,
+        run_id_suffix="churn",
+    )
+
+    credit_exit = scorer_mod.main(
+        [
+            "--config",
+            str(_CONFIG_PATH),
+            "--repo-path",
+            str(repo_path),
+            "--data-dir",
+            str(data_dir),
+            "--output-dir",
+            str(tmp_path / "cli_credit_out"),
+            "--mlflow-tracking-uri",
+            tracking_uri,
+            "--mlflow-experiment",
+            "cli_batch_test",
+            "--model-resolution",
+            "champion",
+        ]
+    )
+    assert credit_exit == 0
+    credit_payload = json.loads(capsys.readouterr().out)
+    assert credit_payload["rows_scored"] == len(apps)
+    assert credit_payload["ai_system_class"] == "batch"
+
+    churn_exit = batch_pipeline_mod.main(
+        [
+            "--store-type",
+            "batch",
+            "--domain",
+            "churn",
+            "--repo-path",
+            str(repo_path),
+            "--data-dir",
+            str(data_dir),
+            "--output-dir",
+            str(tmp_path / "cli_churn_out"),
+            "--mlflow-tracking-uri",
+            tracking_uri,
+            "--mlflow-experiment",
+            "cli_batch_test",
+        ]
+    )
+    assert churn_exit == 0
+    churn_payload = json.loads(capsys.readouterr().out)
+    assert churn_payload["domain"] == "churn"
+    assert churn_payload["rows_scored"] == 15
+
+    # Invalid domain exits non-zero cleanly
+    err_exit = batch_pipeline_mod.main(
+        [
+            "--store-type",
+            "real_time",
+            "--domain",
+            "fraud",
+            "--repo-path",
+            str(repo_path),
+            "--data-dir",
+            str(data_dir),
+        ]
+    )
+    assert err_exit == 1

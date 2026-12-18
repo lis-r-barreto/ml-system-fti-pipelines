@@ -66,9 +66,9 @@ class JsonlPredictionSink:
     def read_logs(self, model_name: str) -> list[dict[str, Any]]:
         """Read all persisted JSONL prediction log records for `model_name`."""
         target = self.log_path(model_name)
-        if not target.is_file():
-            return []
         with self._lock:
+            if not target.is_file():
+                return []
             raw_lines = target.read_text(encoding="utf-8").splitlines()
         return [dict(json.loads(line)) for line in raw_lines if line.strip()]
 

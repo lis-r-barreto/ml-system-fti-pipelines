@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -113,7 +114,22 @@ def test_feature_consumer_routes_online_and_offline_and_enriches_keys() -> None:
     assert online_src == "feast_online"
     assert len(online_df) == 1
     assert online_df.loc[0, "customer_id"] == "CUST-0000"
-    assert float(online_df.loc[0, "tx_amount_mavg_7d"]) == pytest.approx(999.5)
+    assert float(online_df["tx_amount_mavg_7d"].iloc[0]) == pytest.approx(999.5)
+
+    # Nullable override on integer column and unknown override validation
+    none_override_df, _ = consumer.fetch_features_for_entities(
+        "fraud_online",
+        [{"cc_num": "4000000000000000"}],
+        feature_overrides=[{"tx_count_24h": None}],
+    )
+    assert np.isnan(float(none_override_df["tx_count_24h"].iloc[0]))
+
+    with pytest.raises(ValueError, match="Unknown feature_override column"):
+        consumer.fetch_features_for_entities(
+            "fraud_online",
+            [{"cc_num": "4000000000000000"}],
+            feature_overrides=[{"nonexistent_col": 1.0}],
+        )
 
     # Batch credit enriches missing customer_id and uses offline store without labels
     offline_df, offline_src = consumer.fetch_features_for_entities(
@@ -181,3 +197,45 @@ def test_model_loader_caches_hot_reloads_and_scores_probabilities(tmp_path: Path
         expected_rows=2,
     )
     assert np.allclose(zipmap_probs, [0.2, 0.7])
+
+
+def test_model_loader_and_jsonl_sink_thread_safety(tmp_path: Path) -> None:
+    store = InMemoryFeatureStore()
+    populate_feature_store(store, num_customers=10, num_apps=15, seed=13)
+    registry = InMemoryModelRegistry()
+    register_synthetic_model(
+        store,
+        registry,
+        tmp_path / "models",
+        store_type="real_time",
+        domain="fraud",
+        promote=True,
+    )
+    loader = ModelLoader(registry, resolution_mode="champion")
+    sink = JsonlPredictionSink(tmp_path / "concurrent_sink")
+    consumer = FeatureConsumer(store)
+    features_df, _ = consumer.fetch_features_for_entities(
+        "fraud_online",
+        [{"cc_num": "4000000000000000"}],
+    )
+
+    def _worker(worker_idx: int) -> int:
+        bundle = loader.get_model("fraud_online")
+        prob = float(loader.predict_probabilities(bundle, features_df)[0])
+        log = PredictionLog(
+            entity_key=f"400000000000{worker_idx:04d}",
+            prediction=1 if prob >= 0.5 else 0,
+            model_name=bundle.model_name,
+            model_version=bundle.version,
+            ai_system_class="real-time",
+            feature_group=bundle.feature_view_name,
+            timestamp=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+            probability=prob,
+            risk_band="low",
+        )
+        return sink.write_logs("fraud_online", [log])
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        written_counts = list(pool.map(_worker, range(24)))
+    assert sum(written_counts) == 24
+    assert len(sink.read_logs("fraud_online")) == 24

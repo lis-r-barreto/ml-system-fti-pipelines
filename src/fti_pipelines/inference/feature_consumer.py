@@ -149,12 +149,15 @@ class FeatureConsumer:
             joined = joined.copy()
             for row_idx, overrides in enumerate(feature_overrides):
                 for col_name, value in overrides.items():
-                    if col_name in joined.columns:
-                        if isinstance(value, float) and pd.api.types.is_integer_dtype(
-                            joined[col_name]
-                        ):
-                            joined[col_name] = joined[col_name].astype(np.float64)
-                        joined.at[row_idx, col_name] = value
+                    if col_name not in joined.columns:
+                        raise ValueError(
+                            f"Unknown feature_override column {col_name!r} "
+                            f"for model {model_name!r}."
+                        )
+                    is_nullable_override = value is None or isinstance(value, float)
+                    if is_nullable_override and pd.api.types.is_integer_dtype(joined[col_name]):
+                        joined[col_name] = joined[col_name].astype(np.float64)
+                    joined.at[row_idx, col_name] = value
 
         return joined, source
 

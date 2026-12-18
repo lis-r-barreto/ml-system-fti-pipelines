@@ -100,6 +100,16 @@ def test_health_ready_models_and_reload_routes(tmp_path: Path) -> None:
         assert alias_reload.status_code == 200
         assert alias_reload.json()["reloaded"]["fraud_online"] == 2
 
+        metrics_after_reload = client.get("/metrics").text
+        loaded_lines = [
+            line
+            for line in metrics_after_reload.splitlines()
+            if line.startswith("inference_model_loaded_version{")
+            and 'model_name="fraud_online"' in line
+        ]
+        assert len(loaded_lines) == 1
+        assert "run_id=\"synthetic-fraud_online-run-v2\"" in loaded_lines[0]
+
 
 def test_predict_offline_online_sink_and_prometheus_metrics(tmp_path: Path) -> None:
     client, online_sink_dir, _, _ = _build_test_client(tmp_path)
@@ -156,9 +166,67 @@ def test_predict_offline_online_sink_and_prometheus_metrics(tmp_path: Path) -> N
         assert "inference_batch_runs_total" in metrics_text
 
 
-def test_predict_validation_errors(tmp_path: Path) -> None:
+def test_predict_inline_features_and_validation_errors(tmp_path: Path) -> None:
     client, _, _, _ = _build_test_client(tmp_path)
     with client:
+        inline_resp = client.post(
+            "/predict",
+            json={
+                "features": [
+                    {
+                        "age_years": 35,
+                        "income_annual": 75000.0,
+                        "employment_years": 6.0,
+                        "home_ownership": "RENT",
+                        "tenure_months": 24,
+                        "num_active_cards": 2,
+                        "tx_amount_mavg_7d": 120.0,
+                        "tx_amount_mstd_7d": 25.0,
+                        "tx_count_24h": 2,
+                        "tx_count_7d": 10,
+                        "loc_delta_mavg_7d": 1.5,
+                    }
+                ]
+            },
+        )
+        assert inline_resp.status_code == 200
+        inline_body = inline_resp.json()
+        assert inline_body["feature_source"] == "inline"
+        assert len(inline_body["predictions"]) == 1
+
+        # feature_overrides with inline features is rejected
+        assert (
+            client.post(
+                "/predict",
+                json={
+                    "features": [{"age_years": 35}],
+                    "feature_overrides": [{"age_years": 40}],
+                },
+            ).status_code
+            == 422
+        )
+
+        # feature_overrides with entities supports overrides and rejects unknown columns
+        fraud_samples = client.get("/models/fraud_online/sample-entities?limit=1").json()["samples"]
+        override_ok = client.post(
+            "/predict",
+            json={
+                "entities": fraud_samples,
+                "feature_overrides": [{"tx_amount_mavg_7d": 500.0}],
+            },
+        )
+        assert override_ok.status_code == 200
+        assert (
+            client.post(
+                "/predict",
+                json={
+                    "entities": fraud_samples,
+                    "feature_overrides": [{"does_not_exist": 1.0}],
+                },
+            ).status_code
+            == 422
+        )
+
         assert client.post("/predict/credit_risk_batch", json={}).status_code == 422
         assert client.post("/predict", json={}).status_code == 422
         assert (

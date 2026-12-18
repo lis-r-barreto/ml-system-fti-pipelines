@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,21 @@ class InferenceDomainSpec:
                 f"ai_system_class {self.ai_system_class!r} requires tier "
                 f"{profile.feature_store_tier!r}, incompatible with "
                 f"serving_mode={self.serving_mode!r}."
+            )
+        if not math.isfinite(self.decision_threshold) or not (
+            0.0 <= self.decision_threshold <= 1.0
+        ):
+            raise ValueError(
+                f"decision_threshold must be within [0.0, 1.0], got {self.decision_threshold!r}."
+            )
+        if not (
+            math.isfinite(self.low_risk_max)
+            and math.isfinite(self.medium_risk_max)
+            and 0.0 < self.low_risk_max < self.medium_risk_max < 1.0
+        ):
+            raise ValueError(
+                "risk band thresholds must satisfy 0.0 < low_risk_max < medium_risk_max < 1.0, "
+                f"got low_risk_max={self.low_risk_max!r}, medium_risk_max={self.medium_risk_max!r}."
             )
 
     @property

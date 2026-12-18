@@ -6,7 +6,7 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
@@ -16,6 +16,7 @@ from typing import Any, Literal, cast
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from starlette.routing import Match
 
 from fti_pipelines.inference.api.metrics import InferenceMetrics
 from fti_pipelines.inference.api.schemas import (
@@ -135,18 +136,35 @@ def _build_default_model_registry(settings: InferenceSettings) -> ModelRegistry:
     return InMemoryModelRegistry()
 
 
-def _record_loaded_model_gauge(metrics: InferenceMetrics, bundle: LoadedModelBundle) -> None:
-    metrics.model_loaded_version.labels(
-        model_name=bundle.model_name,
-        status=bundle.status,
-        run_id=bundle.run_id,
-    ).set(float(bundle.version))
+def _record_loaded_model_gauge(
+    metrics: InferenceMetrics,
+    bundle: LoadedModelBundle,
+    active_labels: dict[str, tuple[str, str, str]],
+) -> None:
+    new_labels = (bundle.model_name, bundle.status, bundle.run_id)
+    prev_labels = active_labels.get(bundle.model_name)
+    if prev_labels is not None and prev_labels != new_labels:
+        with suppress(KeyError):
+            metrics.model_loaded_version.remove(*prev_labels)
+    active_labels[bundle.model_name] = new_labels
+    metrics.model_loaded_version.labels(*new_labels).set(float(bundle.version))
 
 
 def _route_label(request: Request) -> str:
     route = request.scope.get("route")
     path = getattr(route, "path", None)
-    return str(path) if path else request.url.path
+    if path:
+        return str(path)
+    app = request.scope.get("app")
+    routes = getattr(app, "routes", None)
+    if routes:
+        for candidate in routes:
+            match, _ = candidate.matches(request.scope)
+            if match == Match.FULL:
+                candidate_path = getattr(candidate, "path", None)
+                if candidate_path:
+                    return str(candidate_path)
+    return "__unmatched__"
 
 
 def _resolve_prediction_context(
@@ -237,6 +255,7 @@ def create_app(
         if prediction_sink is not None
         else JsonlPredictionSink(resolved_settings.online_sink_dir)
     )
+    active_model_labels: dict[str, tuple[str, str, str]] = {}
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -244,7 +263,7 @@ def create_app(
             try:
                 loaded = loader.reload()
                 for bundle in loaded.values():
-                    _record_loaded_model_gauge(resolved_metrics, bundle)
+                    _record_loaded_model_gauge(resolved_metrics, bundle, active_model_labels)
                 logger.info("Preloaded %d model(s) from registry.", len(loaded))
             except Exception as exc:  # pragma: no cover - defensive startup log
                 logger.warning("Model preload skipped due to error: %s", exc)
@@ -271,7 +290,7 @@ def create_app(
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         method = request.method
-        in_progress_label = request.url.path
+        in_progress_label = _route_label(request)
         resolved_metrics.http_requests_in_progress.labels(
             method=method,
             endpoint=in_progress_label,
@@ -304,7 +323,7 @@ def create_app(
             ).observe(elapsed)
 
     def _execute_reload(model_name: str | None) -> ReloadResponse:
-        target_label = model_name or "all"
+        target_label = "all" if model_name is None else (model_name or "<empty>")
         try:
             reloaded = loader.reload(model_name=model_name)
         except ValueError as exc:
@@ -325,7 +344,7 @@ def create_app(
             raise HTTPException(status_code=500, detail="Failed to reload model.") from exc
 
         for bundle in reloaded.values():
-            _record_loaded_model_gauge(resolved_metrics, bundle)
+            _record_loaded_model_gauge(resolved_metrics, bundle, active_model_labels)
             resolved_metrics.model_reloads_total.labels(
                 model_name=bundle.model_name, outcome="success"
             ).inc()
@@ -350,7 +369,7 @@ def create_app(
 
         try:
             bundle = loader.get_model(model_name)
-            _record_loaded_model_gauge(resolved_metrics, bundle)
+            _record_loaded_model_gauge(resolved_metrics, bundle, active_model_labels)
         except ValueError as exc:
             resolved_metrics.errors_total.labels(
                 model_name="invalid", error_type="InvalidModelName"
@@ -386,6 +405,10 @@ def create_app(
                     for idx in range(len(features_df))
                 ]
             else:
+                if payload.feature_overrides is not None:
+                    raise ValueError(
+                        "feature_overrides is only supported with 'entities' lookup."
+                    )
                 feature_source = "inline"
                 assert payload.features is not None
                 features_df = pd.DataFrame(payload.features)
@@ -395,6 +418,12 @@ def create_app(
                 model_name=model_name, error_type=type(exc).__name__
             ).inc()
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Feature retrieval failed for %s", model_name)
+            resolved_metrics.errors_total.labels(
+                model_name=model_name, error_type=type(exc).__name__
+            ).inc()
+            raise HTTPException(status_code=503, detail="Feature retrieval failed.") from exc
         feature_elapsed = time.perf_counter() - feature_start
         resolved_metrics.stage_duration_seconds.labels(
             model_name=model_name, stage="feature_fetch"
@@ -403,11 +432,17 @@ def create_app(
         infer_start = time.perf_counter()
         try:
             probs = loader.predict_probabilities(bundle, features_df)
-        except Exception as exc:
+        except ValueError as exc:
             resolved_metrics.errors_total.labels(
                 model_name=model_name, error_type=type(exc).__name__
             ).inc()
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("ONNX inference failed for %s", model_name)
+            resolved_metrics.errors_total.labels(
+                model_name=model_name, error_type=type(exc).__name__
+            ).inc()
+            raise HTTPException(status_code=500, detail="Inference execution failed.") from exc
         infer_elapsed = time.perf_counter() - infer_start
         resolved_metrics.stage_duration_seconds.labels(
             model_name=model_name, stage="onnx_inference"
