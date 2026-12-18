@@ -164,3 +164,54 @@ def test_pre_commit_config_enforces_local_gates_and_act_before_push() -> None:
     assert hooks_by_id["validate-branch-push"]["stages"] == ["pre-push"]
     assert hooks_by_id["pytest-full"]["stages"] == ["pre-push"]
     assert hooks_by_id["act-ci-dryrun"]["stages"] == ["pre-push"]
+
+
+def test_pr_automation_jobs_support_custom_token_with_fallback() -> None:
+    expected_token = "${{ secrets.PR_AUTOMATION_TOKEN || github.token }}"
+
+    ci_data = _load_yaml(GITHUB_DIR / "workflows" / "ci.yml")
+    open_develop_pr_steps = ci_data["jobs"]["open-develop-pr"]["steps"]
+    expected_feature_step = (
+        "Idempotently open or update feature -> develop PR (auto-merge disabled)"
+    )
+    pr_step = next(
+        step
+        for step in open_develop_pr_steps
+        if step.get("name") == expected_feature_step
+    )
+    assert pr_step["with"]["github-token"] == expected_token
+
+    promo_data = _load_yaml(GITHUB_DIR / "workflows" / "pr-promotion.yml")
+    promo_jobs = promo_data["jobs"]
+
+    develop_to_release_step = next(
+        step
+        for step in promo_jobs["develop-to-release"]["steps"]
+        if step.get("name")
+        == "Compute SemVer and open or update develop -> release PR (auto-merge disabled)"
+    )
+    assert develop_to_release_step["with"]["github-token"] == expected_token
+    assert (
+        develop_to_release_step["env"]["HAS_PR_AUTOMATION_TOKEN"]
+        == "${{ secrets.PR_AUTOMATION_TOKEN != '' }}"
+    )
+
+    release_to_main_step = next(
+        step
+        for step in promo_jobs["release-to-main"]["steps"]
+        if step.get("name")
+        == "Idempotently open or update release -> main PR (auto-merge disabled)"
+    )
+    assert release_to_main_step["with"]["github-token"] == expected_token
+
+    main_to_develop_step = next(
+        step
+        for step in promo_jobs["main-to-develop"]["steps"]
+        if step.get("name") == "Idempotently open or update main -> develop back-merge PR"
+    )
+    assert main_to_develop_step["with"]["github-token"] == expected_token
+
+    promote_script = (GITHUB_DIR / "scripts" / "promote_develop_to_release.cjs").read_text(
+        encoding="utf-8"
+    )
+    assert "HAS_PR_AUTOMATION_TOKEN" in promote_script

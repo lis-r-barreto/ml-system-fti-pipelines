@@ -136,7 +136,7 @@ async function runDevelopToRelease({ github, core, context }) {
         head: "develop",
         commit_message: `chore(release): merge develop into ${activeRelease}`,
       });
-      if (mergeResp.status === 201) {
+      if (mergeResp.status === 201 && process.env.HAS_PR_AUTOMATION_TOKEN !== "true") {
         await github.rest.actions.createWorkflowDispatch({
           owner,
           repo,

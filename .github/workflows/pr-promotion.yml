@@ -36,7 +36,9 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          HAS_PR_AUTOMATION_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN != '' }}
         with:
+          github-token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
           script: |
             const { runDevelopToRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_develop_to_release.cjs`);
             await runDevelopToRelease({ github, core, context });
@@ -62,6 +64,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
+          github-token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
           script: |
             const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
             await runStagePromotion({ github, core, context, stage: "release-to-main" });
@@ -95,6 +98,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
+          github-token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
           script: |
             const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
             await runStagePromotion({ github, core, context, stage: "main-to-develop" });
