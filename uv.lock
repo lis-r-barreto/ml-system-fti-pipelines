@@ -2106,6 +2106,7 @@ serve = [
 ]
 train = [
     { name = "feast" },
+    { name = "joblib" },
     { name = "lightgbm" },
     { name = "mlflow" },
     { name = "numpy" },
@@ -2126,6 +2127,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.1" },
     { name = "joblib", marker = "extra == 'serve'", specifier = ">=1.4" },
+    { name = "joblib", marker = "extra == 'train'", specifier = ">=1.4" },
     { name = "lightgbm", marker = "extra == 'train'", specifier = ">=4.5" },
     { name = "ml-system-fti-pipelines", extras = ["feature"], marker = "extra == 'serve'" },
     { name = "ml-system-fti-pipelines", extras = ["feature"], marker = "extra == 'train'" },

@@ -166,7 +166,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-repo-uv
         with:
-          extras: "--extra feature --extra dev"
+          extras: "--extra feature --extra train --extra serve --extra dev"
       - name: Validate Conventional Branch 1.0.0
         env:
           HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
