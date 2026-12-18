@@ -83,6 +83,38 @@ def test_validate_branch_name_respects_allow_release_and_allow_protected_flags()
     assert main_ok.branch_type == "protected"
 
 
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "dependabot/uv/prometheus-client-0.26.0",
+        "dependabot/github_actions/actions/checkout-5",
+    ],
+)
+def test_validate_branch_name_handles_dependabot_branches(branch: str) -> None:
+    rejected = validate_branch_name(branch)
+    assert rejected.valid is False
+    assert rejected.branch_type == "dependabot"
+
+    allowed = validate_branch_name(branch, allow_dependabot=True)
+    assert allowed.valid is True
+    assert allowed.branch_type == "dependabot"
+    assert allowed.reason == "ok"
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "dependabot/npm/foo",
+        "dependabot/uv/../bar",
+        "dependabot/uv/",
+    ],
+)
+def test_validate_branch_name_rejects_malformed_dependabot_branches(branch: str) -> None:
+    result = validate_branch_name(branch, allow_dependabot=True)
+    assert result.valid is False
+    assert result.branch_type == "invalid"
+
+
 def test_parse_conventional_commit_parses_standard_body_and_footers() -> None:
     msg = (
         "feat(feature-store)!: enforce causal rolling window checks\n"
@@ -318,6 +350,18 @@ def test_cli_validate_branch_and_commits_return_expected_exit_codes(
 
     assert main(["validate-branch", "--branch", "feature/00-gitflow"]) == 0
     assert main(["validate-branch", "--branch", "hotfix/urgent"]) == 1
+    assert main(["validate-branch", "--branch", "dependabot/uv/prometheus-client-0.26.0"]) == 1
+    assert (
+        main(
+            [
+                "validate-branch",
+                "--branch",
+                "dependabot/uv/prometheus-client-0.26.0",
+                "--allow-dependabot",
+            ]
+        )
+        == 0
+    )
 
     assert (
         main(
@@ -542,7 +586,19 @@ def test_extract_release_version_from_commit() -> None:
         "Merge pull request #9 from lis-r-barreto/release/v0.2.0\n\nchore(release): release v0.2.0"
     )
     assert extract_release_version_from_commit(github_merge) == "v0.2.0"
+    assert (
+        extract_release_version_from_commit("Merge branch 'release/v0.2.0' into main") == "v0.2.0"
+    )
     assert extract_release_version_from_commit("chore(release): release v1.2.3") == "v1.2.3"
+    assert extract_release_version_from_commit("chore(release): release v1.2.3 (#42)") == "v1.2.3"
+    assert (
+        extract_release_version_from_commit("chore(release): merge develop into release/v0.2.0")
+        is None
+    )
+    assert (
+        extract_release_version_from_commit("fix(ci): mention release/v0.1.0 in description")
+        is None
+    )
     assert extract_release_version_from_commit("feat(mlflow): add adapter") is None
 
 
@@ -715,7 +771,7 @@ def test_cli_plan_promotion_reuses_release_branch_with_open_promotion_pr(
     assert payload["auto_merge"] is False
 
 
-def test_plan_develop_to_release_pr_ignores_release_commit_on_main_for_open_promotion_pr() -> None:
+def test_plan_develop_to_release_pr_never_reuses_release_already_merged_to_main() -> None:
     plan = plan_develop_to_release_pr(
         latest_main_tag="v0.3.0",
         commits_since_main=["fix(notebook): resolve project root when running from notebooks dir"],
@@ -737,8 +793,9 @@ def test_plan_develop_to_release_pr_ignores_release_commit_on_main_for_open_prom
         ],
     )
 
-    assert plan.base == "release/v0.3.1"
-    assert plan.create_base_from_ref is None
+    assert plan.action == "create"
+    assert plan.base == "release/v0.3.2"
+    assert plan.create_base_from_ref == "main"
     assert plan.auto_merge is False
 
 
