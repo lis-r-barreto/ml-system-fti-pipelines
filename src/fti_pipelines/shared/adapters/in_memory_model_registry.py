@@ -9,6 +9,7 @@ from fti_pipelines.shared.ports.model_registry import (
     RegisteredModel,
     validate_model_name,
     validate_rollback_compatibility,
+    version_of,
 )
 
 
@@ -38,6 +39,10 @@ class InMemoryModelRegistry:
             self._entries[safe_name] = entry
         return entry
 
+    def _peek_entry(self, model_name: str) -> _RegistryEntry | None:
+        safe_name = validate_model_name(model_name)
+        return self._entries.get(safe_name)
+
     def register_challenger(self, model: RegisteredModel) -> RegisteredModel:
         """Register a candidate model version as the active `@challenger`."""
         entry = self._entry(model.model_name)
@@ -45,6 +50,10 @@ class InMemoryModelRegistry:
             assigned_version = entry.next_version
             entry.next_version += 1
         else:
+            if any(existing.version == model.version for existing in entry.history):
+                raise ValueError(
+                    f"Model '{entry.model_name}' version {model.version} already exists"
+                )
             assigned_version = model.version
             entry.next_version = max(entry.next_version, model.version + 1)
 
@@ -64,7 +73,9 @@ class InMemoryModelRegistry:
 
     def get_by_alias(self, model_name: str, alias: str) -> RegisteredModel | None:
         """Return the model version assigned to `alias`, if any."""
-        entry = self._entry(model_name)
+        entry = self._peek_entry(model_name)
+        if entry is None:
+            return None
         if alias == "champion":
             return entry.champion
         if alias == "challenger":
@@ -87,8 +98,8 @@ class InMemoryModelRegistry:
 
     def get_latest(self, model_name: str) -> RegisteredModel | None:
         """Return the highest-numbered registered version for `model_name`, if any."""
-        entry = self._entry(model_name)
-        if not entry.history:
+        entry = self._peek_entry(model_name)
+        if entry is None or not entry.history:
             return None
         latest = max(entry.history, key=lambda item: item.version)
         for active in (entry.champion, entry.challenger, entry.previous):
@@ -110,16 +121,16 @@ class InMemoryModelRegistry:
             return {
                 "ok": False,
                 "model_name": entry.model_name,
-                "champion_version": self._version_of(entry.champion),
-                "previous_version": self._version_of(entry.previous),
+                "champion_version": version_of(entry.champion),
+                "previous_version": version_of(entry.previous),
                 "error": validation_summary or "validation gate not met",
             }
         if entry.challenger is None or entry.challenger.version != challenger_version:
             return {
                 "ok": False,
                 "model_name": entry.model_name,
-                "champion_version": self._version_of(entry.champion),
-                "previous_version": self._version_of(entry.previous),
+                "champion_version": version_of(entry.champion),
+                "previous_version": version_of(entry.previous),
                 "error": f"no challenger at version {challenger_version}",
             }
 
@@ -134,7 +145,7 @@ class InMemoryModelRegistry:
             "ok": True,
             "model_name": entry.model_name,
             "champion_version": new_champion.version,
-            "previous_version": self._version_of(entry.previous),
+            "previous_version": version_of(entry.previous),
             "error": None,
         }
 
@@ -168,7 +179,7 @@ class InMemoryModelRegistry:
             "ok": True,
             "model_name": entry.model_name,
             "champion_version": new_champion.version,
-            "previous_version": self._version_of(entry.previous),
+            "previous_version": version_of(entry.previous),
             "feature_view_version": new_champion.feature_view_version,
             "error": None,
         }
@@ -176,7 +187,3 @@ class InMemoryModelRegistry:
     @staticmethod
     def _with_status(model: RegisteredModel, status: str) -> RegisteredModel:
         return model if model.status == status else replace(model, status=status)
-
-    @staticmethod
-    def _version_of(model: RegisteredModel | None) -> int | None:
-        return model.version if model is not None else None

@@ -135,6 +135,9 @@ def test_fit_imputes_missing_values_and_validates_inputs() -> None:
     X_train, _ = preprocessor.fit_transform(train_df)
     assert np.isfinite(X_train).all()
 
+    with pytest.raises(ValueError, match="empty DataFrame"):
+        TabularPreprocessor().fit(train_df.iloc[0:0])
+
     with pytest.raises(ValueError, match="target_column"):
         TabularPreprocessor().fit(train_df.drop(columns=["default_label"]))
 

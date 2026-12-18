@@ -99,16 +99,27 @@ class PredictionLog:
         _require_non_empty(self.model_name, "model_name")
         _require_non_empty(self.feature_group, "feature_group")
 
-        if isinstance(self.model_version, bool) or self.model_version <= 0:
+        if (
+            not isinstance(self.model_version, int)
+            or isinstance(self.model_version, bool)
+            or self.model_version <= 0
+        ):
             raise InferenceContractError("model_version must be a positive integer")
 
         if isinstance(self.prediction, float) and not math.isfinite(self.prediction):
             raise InferenceContractError("prediction must be a finite float")
+        if isinstance(self.prediction, str) and not self.prediction.strip():
+            raise InferenceContractError("prediction must be non-empty when string")
 
         validate_ai_system_class(self.ai_system_class)
 
         if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
             raise InferenceContractError("timestamp must be timezone-aware")
+
+        if self.feature_view_version is not None:
+            _require_non_empty(self.feature_view_version, "feature_view_version")
+        if self.run_id is not None:
+            _require_non_empty(self.run_id, "run_id")
 
         if self.probability is not None:
             if isinstance(self.probability, bool) or not math.isfinite(self.probability):

@@ -19,6 +19,7 @@ from fti_pipelines.shared.ports.model_registry import (
     RegisteredModel,
     validate_model_name,
     validate_rollback_compatibility,
+    version_of,
 )
 
 _ARTIFACT_BUNDLE_DIR = "bundle"
@@ -69,17 +70,21 @@ class MlflowModelRegistry:
                 if artifact_location is not None
                 else (db_path.parent / "mlartifacts").resolve().as_uri()
             )
-            default_cache_dir = db_path.parent / ".mlflow_artifact_cache"
+            resolved_cache_dir = (
+                Path(artifact_cache_dir).resolve()
+                if artifact_cache_dir is not None
+                else (db_path.parent / ".mlflow_artifact_cache").resolve()
+            )
         else:
             resolved_artifact_location = artifact_location
-            default_cache_dir = Path(tempfile.mkdtemp(prefix="fti_mlflow_cache_"))
+            resolved_cache_dir = (
+                Path(artifact_cache_dir).resolve()
+                if artifact_cache_dir is not None
+                else Path(tempfile.mkdtemp(prefix="fti_mlflow_cache_")).resolve()
+            )
 
         self._artifact_location = resolved_artifact_location
-        self._cache_dir = (
-            Path(artifact_cache_dir).resolve()
-            if artifact_cache_dir is not None
-            else default_cache_dir.resolve()
-        )
+        self._cache_dir = resolved_cache_dir
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._client = MlflowClient(tracking_uri=tracking_uri, registry_uri=registry_uri)
 
@@ -138,7 +143,17 @@ class MlflowModelRegistry:
             if not path.is_file():
                 raise FileNotFoundError(f"Missing {kind} artifact for registration: {path}")
 
-        tags = self._build_lineage_tags(model, artifact_paths)
+        report_relpath: str | None = None
+        if model.validation_report_path:
+            report_path = Path(model.validation_report_path)
+            if report_path.is_file():
+                report_relpath = f"{_ARTIFACT_BUNDLE_DIR}/{report_path.name}"
+
+        tags = self._build_lineage_tags(
+            model,
+            artifact_paths,
+            validation_report_relpath=report_relpath,
+        )
         experiment_id = self._ensure_experiment()
         run_name = (
             f"{safe_name} | {model.store_type}/{model.domain} | {model.run_id}"
@@ -244,8 +259,7 @@ class MlflowModelRegistry:
         if not versions:
             return None
         latest_mv = max(versions, key=lambda item: int(item.version))
-        aliases = getattr(latest_mv, "aliases", None) or []
-        status = str(aliases[0]) if aliases else "latest"
+        status = self._resolve_alias_status(safe_name, int(latest_mv.version))
         return self._hydrate_model_version(latest_mv, status=status)
 
     def promote_to_champion(
@@ -265,8 +279,8 @@ class MlflowModelRegistry:
             return {
                 "ok": False,
                 "model_name": safe_name,
-                "champion_version": self._version_of(current_champion),
-                "previous_version": self._version_of(current_previous),
+                "champion_version": version_of(current_champion),
+                "previous_version": version_of(current_previous),
                 "error": validation_summary or "validation gate not met",
             }
 
@@ -275,8 +289,8 @@ class MlflowModelRegistry:
             return {
                 "ok": False,
                 "model_name": safe_name,
-                "champion_version": self._version_of(current_champion),
-                "previous_version": self._version_of(current_previous),
+                "champion_version": version_of(current_champion),
+                "previous_version": version_of(current_previous),
                 "error": f"no challenger at version {challenger_version}",
             }
 
@@ -298,8 +312,8 @@ class MlflowModelRegistry:
         except Exception:
             self._restore_aliases(
                 safe_name,
-                champion_version=self._version_of(current_champion),
-                previous_version=self._version_of(current_previous),
+                champion_version=version_of(current_champion),
+                previous_version=version_of(current_previous),
                 challenger_version=challenger.version,
             )
             raise
@@ -345,7 +359,7 @@ class MlflowModelRegistry:
         except Exception:
             self._restore_aliases(
                 safe_name,
-                champion_version=self._version_of(current_champion),
+                champion_version=version_of(current_champion),
                 previous_version=previous.version,
             )
             raise
@@ -360,9 +374,10 @@ class MlflowModelRegistry:
 
     def download_artifacts(self, model: RegisteredModel, dst_dir: str | Path) -> dict[str, Path]:
         """Download ONNX, native, and preprocessor artifacts for `model` into `dst_dir`."""
+        safe_name = validate_model_name(model.model_name)
         target = Path(dst_dir)
         target.mkdir(parents=True, exist_ok=True)
-        mv = self._client.get_model_version(model.model_name, str(model.version))
+        mv = self._client.get_model_version(safe_name, str(model.version))
         tags = dict(mv.tags or {})
         run_id = mv.run_id or model.run_id
         fallbacks = {
@@ -381,11 +396,26 @@ class MlflowModelRegistry:
 
     def model_ui_url(self, model_name: str, version: int | None = None) -> str | None:
         """Return a host-accessible MLflow UI URL for `model_name` (and optional version)."""
+        safe_name = validate_model_name(model_name)
         if self.ui_url is None:
             return None
         if version is not None:
-            return f"{self.ui_url}/#/models/{model_name}/versions/{version}"
-        return f"{self.ui_url}/#/models/{model_name}"
+            return f"{self.ui_url}/#/models/{safe_name}/versions/{version}"
+        return f"{self.ui_url}/#/models/{safe_name}"
+
+    def _resolve_alias_status(self, model_name: str, version: int) -> str:
+        try:
+            rm = self._client.get_registered_model(model_name)
+        except MlflowException as exc:
+            if exc.error_code in _MISSING_ALIAS_ERRORS:
+                return "latest"
+            raise
+        aliases_map = getattr(rm, "aliases", None) or {}
+        for alias in ("champion", "challenger", "previous"):
+            aliased_ver = aliases_map.get(alias)
+            if aliased_ver is not None and int(aliased_ver) == version:
+                return alias
+        return "latest"
 
     def _ensure_experiment(self) -> str:
         exp = self._client.get_experiment_by_name(self.experiment_name)
@@ -418,6 +448,8 @@ class MlflowModelRegistry:
         self,
         model: RegisteredModel,
         artifact_paths: dict[str, Path],
+        *,
+        validation_report_relpath: str | None = None,
     ) -> dict[str, str]:
         tags = {
             "feature_view_name": model.feature_view_name,
@@ -452,6 +484,7 @@ class MlflowModelRegistry:
             "target_column": model.target_column,
             "feature_groups": ",".join(model.feature_groups) if model.feature_groups else None,
             "model_description": model.model_description,
+            "validation_report_relpath": validation_report_relpath,
             "gate_passed": (
                 "true"
                 if model.gate_passed is True
@@ -514,6 +547,13 @@ class MlflowModelRegistry:
         version_cache = self._cache_dir / mv.name / f"v{mv.version}"
         version_cache.mkdir(parents=True, exist_ok=True)
         bundle = self._download_bundle(run_id, tags, version_cache)
+        restored_report_path: str | None = None
+        report_relpath = tags.get("validation_report_relpath")
+        if report_relpath and run_id:
+            local_report = self._client.download_artifacts(
+                run_id, report_relpath, dst_path=str(version_cache)
+            )
+            restored_report_path = str(Path(local_report))
 
         gate_passed_raw = tags.get("gate_passed")
         gate_passed: bool | None = (
@@ -579,6 +619,7 @@ class MlflowModelRegistry:
             gate_flags=MappingProxyType(gate_flags),
             params=MappingProxyType(params),
             model_description=tags.get("model_description"),
+            validation_report_path=restored_report_path,
             metrics=MappingProxyType(metrics),
         )
 
@@ -623,10 +664,6 @@ class MlflowModelRegistry:
                     self._delete_alias_if_present(model_name, alias)
             except MlflowException:
                 pass
-
-    @staticmethod
-    def _version_of(model: RegisteredModel | None) -> int | None:
-        return model.version if model is not None else None
 
 
 __all__: list[str] = ["MlflowModelRegistry"]

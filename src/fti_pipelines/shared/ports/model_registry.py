@@ -67,6 +67,13 @@ class RegisteredModel:
     native_model_obj: object | None = None
     metrics: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "feature_groups", tuple(self.feature_groups))
+        object.__setattr__(self, "gate_reasons", tuple(self.gate_reasons))
+        object.__setattr__(self, "gate_flags", MappingProxyType(dict(self.gate_flags)))
+        object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
+        object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
+
 
 @runtime_checkable
 class ModelRegistry(Protocol):
@@ -154,6 +161,11 @@ def validate_rollback_compatibility(
     return None
 
 
+def version_of(model: RegisteredModel | None) -> int | None:
+    """Return `model.version` when `model` is present, else `None`."""
+    return model.version if model is not None else None
+
+
 def resolve_model_artifact(
     registry: ModelRegistry,
     model_name: str,
@@ -168,4 +180,10 @@ def resolve_model_artifact(
         champion = registry.get_by_alias(safe_name, "champion")
         if champion is not None:
             return champion
-    return registry.get_latest(safe_name)
+        return registry.get_latest(safe_name)
+    if resolution_mode == "latest":
+        return registry.get_latest(safe_name)
+    raise ValueError(
+        f"Unsupported resolution_mode {resolution_mode!r}; "
+        "expected 'latest', 'champion', or 'champion_or_latest'."
+    )

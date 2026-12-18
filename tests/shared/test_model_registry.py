@@ -308,6 +308,7 @@ def test_get_by_alias_get_latest_and_resolve_model_artifact(
     assert by_champ is not None and by_champ.version == c1.version
     assert by_chall is not None and by_chall.version == c2.version
     assert latest is not None and latest.version == c2.version
+    assert latest == by_chall
 
     assert resolve_model_artifact(
         registry, "credit_risk_batch", resolution_mode="champion"
@@ -318,6 +319,11 @@ def test_get_by_alias_get_latest_and_resolve_model_artifact(
     assert resolve_model_artifact(
         registry, "credit_risk_batch", resolution_mode="champion_or_latest"
     ) == by_champ
+
+    with pytest.raises(ValueError, match="resolution_mode"):
+        resolve_model_artifact(
+            registry, "credit_risk_batch", resolution_mode="invalid"  # type: ignore[arg-type]
+        )
 
     # When no champion exists, champion_or_latest falls back to latest
     c_only = registry.register_challenger(
@@ -346,3 +352,36 @@ def test_validate_model_name_rejects_unsafe_names(
         registry.get_by_alias(bad_name, "champion")
     with pytest.raises(ValueError, match="model_name"):
         registry.get_latest(bad_name)
+
+
+def test_registered_model_freezes_mappings_and_in_memory_guards_duplicates(
+    tmp_path: Path,
+) -> None:
+    raw_params = {"lr": "0.1"}
+    model = RegisteredModel(
+        model_name="credit_risk_batch",
+        version=1,
+        status="challenger",
+        run_id="r1",
+        created_at="2026-05-01T00:00:00+00:00",
+        feature_view_name="credit_applications",
+        feature_view_version="v1",
+        feature_schema_hash="h1",
+        dataset_sha256="d1",
+        native_model_path="n.txt",
+        onnx_model_path="o.onnx",
+        preprocessor_path="p.joblib",
+        params=raw_params,
+    )
+    raw_params["lr"] = "0.9"
+    assert isinstance(model.params, MappingProxyType)
+    assert model.params["lr"] == "0.1"
+
+    mem = InMemoryModelRegistry()
+    assert mem.get_champion("unknown_model") is None
+    assert "unknown_model" not in mem._entries
+
+    c1 = _build_candidate(tmp_path / "m1", tag="m1", run_id="rm1")
+    mem.register_challenger(RegisteredModel(**{**c1.__dict__, "version": 1}))
+    with pytest.raises(ValueError, match="already exists"):
+        mem.register_challenger(RegisteredModel(**{**c1.__dict__, "version": 1}))

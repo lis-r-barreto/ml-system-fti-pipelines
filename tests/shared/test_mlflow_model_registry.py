@@ -86,6 +86,8 @@ def test_mlflow_registry_persists_and_restores_artifacts_after_source_deletion(
     assert Path(fetched.native_model_path).read_text(encoding="utf-8") == "native-booster-v1"
     assert Path(fetched.onnx_model_path).read_bytes() == b"onnx-bytes-v1"
     assert Path(fetched.preprocessor_path).read_bytes() == b"joblib-bytes-v1"
+    assert fetched.validation_report_path is not None
+    assert Path(fetched.validation_report_path).read_text(encoding="utf-8") == '{"ok": true}'
 
     downloaded = fresh.download_artifacts(fetched, tmp_path / "explicit_dst")
     assert downloaded["native"].read_text(encoding="utf-8") == "native-booster-v1"

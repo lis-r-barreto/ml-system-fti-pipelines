@@ -46,26 +46,32 @@ class TabularPreprocessor:
 
     @property
     def is_fitted(self) -> bool:
+        """Return whether the preprocessor has been fit or loaded."""
         return self._fitted is not None
 
     @property
     def bundle(self) -> PreprocessorBundle | None:
+        """Return the fitted `PreprocessorBundle`, or `None` when unfitted."""
         return self._fitted
 
     @property
     def feature_names(self) -> tuple[str, ...]:
+        """Return encoded output feature names after fitting."""
         return self._fitted.feature_names if self._fitted is not None else ()
 
     @property
     def input_columns(self) -> tuple[str, ...]:
+        """Return expected unencoded input feature column names."""
         return self._fitted.input_columns if self._fitted is not None else ()
 
     @property
     def target_column(self) -> str:
+        """Return the target column name used during fitting."""
         return self._fitted.target_column if self._fitted is not None else ""
 
     @property
     def fitted_at(self) -> str:
+        """Return the UTC ISO-8601 timestamp recorded when fitted."""
         return self._fitted.fitted_at if self._fitted is not None else ""
 
     def fit(
@@ -75,6 +81,8 @@ class TabularPreprocessor:
         exclude_columns: Sequence[str] = DEFAULT_EXCLUDED_COLUMNS,
     ) -> PreprocessorBundle:
         """Fit the preprocessor on a training DataFrame (unencoded features)."""
+        if df.empty:
+            raise ValueError("cannot fit preprocessor on an empty DataFrame")
         if target_column not in df.columns:
             raise ValueError(f"target_column '{target_column}' not in DataFrame")
 
@@ -204,8 +212,8 @@ class TabularPreprocessor:
                 feature_names=tuple(loaded["feature_names"]),
                 target_column=str(loaded.get("target_column", "")),
                 fitted_at=str(loaded.get("fitted_at", "")),
-                numeric_columns=tuple(loaded.get("numeric_columns", ())),
-                categorical_columns=tuple(loaded.get("categorical_columns", ())),
+                numeric_columns=tuple(loaded.get("numeric_columns") or ()),
+                categorical_columns=tuple(loaded.get("categorical_columns") or ()),
             )
         elif isinstance(loaded, PreprocessorBundle):
             bundle = loaded
@@ -216,8 +224,8 @@ class TabularPreprocessor:
                 feature_names=tuple(loaded.feature_names),
                 target_column=str(getattr(loaded, "target_column", "")),
                 fitted_at=str(getattr(loaded, "fitted_at", "")),
-                numeric_columns=tuple(getattr(loaded, "numeric_columns", ())),
-                categorical_columns=tuple(getattr(loaded, "categorical_columns", ())),
+                numeric_columns=tuple(getattr(loaded, "numeric_columns", None) or ()),
+                categorical_columns=tuple(getattr(loaded, "categorical_columns", None) or ()),
             )
         instance = cls()
         instance._fitted = bundle
