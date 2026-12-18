@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import pandas as pd
@@ -13,14 +13,7 @@ from fti_pipelines.shared.core.contracts import (
     FeatureGroupContract,
     FeatureGroupName,
 )
-from fti_pipelines.shared.ports.feature_store import SchemaMismatchError
-
-
-def to_utc_timestamp(dt: datetime) -> pd.Timestamp:
-    """Convert a timezone-aware datetime to a UTC pandas Timestamp."""
-    if dt.tzinfo is None or dt.utcoffset() is None:
-        raise ValueError(f"Timestamp filter must be timezone-aware, got {dt!r}.")
-    return pd.Timestamp(dt.astimezone(UTC))
+from fti_pipelines.shared.ports.feature_store import SchemaMismatchError, to_utc_timestamp
 
 
 def normalize_utc_ns(series: pd.Series[Any]) -> pd.Series[Any]:
@@ -39,6 +32,46 @@ def verify_schema_hash(
             f"Schema hash mismatch for '{group_name}': "
             f"expected '{existing_hash}', got '{schema_hash}'."
         )
+
+
+def assert_timestamps_in_window(
+    df: pd.DataFrame,
+    timestamp_col: str,
+    *,
+    start_ts: pd.Timestamp,
+    end_ts: pd.Timestamp,
+    group_name: FeatureGroupName,
+) -> None:
+    """Ensure every row in `df` falls within the inclusive `[start_ts, end_ts]` backfill window."""
+    if df.empty:
+        return
+    ts = df[timestamp_col]
+    in_window = (ts >= start_ts) & (ts <= end_ts)
+    if not bool(in_window.all()):
+        raise ValueError(
+            f"Backfill rows for '{group_name}' must fall within "
+            f"[{start_ts.isoformat()}, {end_ts.isoformat()}]."
+        )
+
+
+def replace_time_window(
+    existing: pd.DataFrame,
+    incoming: pd.DataFrame,
+    timestamp_col: str,
+    *,
+    start_ts: pd.Timestamp,
+    end_ts: pd.Timestamp,
+) -> pd.DataFrame:
+    """Idempotently replace rows within `[start_ts, end_ts]` in `existing` with `incoming`."""
+    keep_mask = (existing[timestamp_col] < start_ts) | (existing[timestamp_col] > end_ts)
+    preserved = existing.loc[keep_mask]
+    if preserved.empty and incoming.empty:
+        return existing.iloc[0:0].copy()
+    if preserved.empty:
+        return incoming.reset_index(drop=True)
+    if incoming.empty:
+        return preserved.reset_index(drop=True)
+    return pd.concat([preserved, incoming], ignore_index=True)
 
 
 def prepare_write_frame(group_name: FeatureGroupName, df: pd.DataFrame) -> pd.DataFrame:

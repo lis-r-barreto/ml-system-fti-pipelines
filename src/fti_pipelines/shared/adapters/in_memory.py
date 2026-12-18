@@ -10,9 +10,11 @@ import numpy as np
 import pandas as pd
 
 from fti_pipelines.shared.adapters._common import (
+    assert_timestamps_in_window,
     filter_by_time_bounds,
     normalize_entity_frame,
     prepare_write_frame,
+    replace_time_window,
     resolve_join_key,
     select_feature_columns,
     verify_schema_hash,
@@ -22,7 +24,11 @@ from fti_pipelines.shared.core.contracts import (
     FEATURE_GROUP_CONTRACTS,
     FeatureGroupName,
 )
-from fti_pipelines.shared.ports.feature_store import WriteReceipt
+from fti_pipelines.shared.ports.feature_store import (
+    IngestionMode,
+    WriteReceipt,
+    validate_backfill_window,
+)
 
 
 class InMemoryFeatureStore:
@@ -42,15 +48,37 @@ class InMemoryFeatureStore:
         df: pd.DataFrame,
         *,
         schema_hash: str,
+        mode: IngestionMode = "production",
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> WriteReceipt:
-        """Validate columns and schema_hash, then append defensive copies to memory."""
+        """Validate columns, window bounds, and schema_hash, then persist defensive copies."""
+        window = validate_backfill_window(mode, start_time, end_time)
         ordered = prepare_write_frame(group_name, df)
+        contract = FEATURE_GROUP_CONTRACTS[group_name]
+        if window is not None:
+            assert_timestamps_in_window(
+                ordered,
+                contract.timestamp_col,
+                start_ts=window[0],
+                end_ts=window[1],
+                group_name=group_name,
+            )
+
         existing_hash = self._schema_hashes.get(group_name)
         verify_schema_hash(group_name, existing_hash, schema_hash)
 
         if existing_hash is None:
             self._schema_hashes[group_name] = schema_hash
             self._tables[group_name] = ordered.reset_index(drop=True)
+        elif window is not None:
+            self._tables[group_name] = replace_time_window(
+                self._tables[group_name],
+                ordered,
+                contract.timestamp_col,
+                start_ts=window[0],
+                end_ts=window[1],
+            )
         else:
             self._tables[group_name] = pd.concat(
                 [self._tables[group_name], ordered], ignore_index=True
