@@ -1,0 +1,13 @@
+# OSV-Scanner vulnerability triage configuration for ml-system-fti-pipelines.
+# Blocking mode is enabled in CI (.github/workflows/ci.yml -> dependency-scan).
+#
+# Governance rules:
+# - Never add blanket ignores.
+# - Every temporary ignore must include an exact advisory ID, an expiration date
+#   (at most 90 days out), and a justification referencing a tracking issue.
+#
+# Example:
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2027-03-31
+# reason = "No fixed upstream release available; mitigated by <control>. Refs #<issue>."

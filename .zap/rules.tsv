@@ -1,0 +1,17 @@
+# OWASP ZAP API-Scan / Baseline rules for the JSON FastAPI Inference Service.
+# Format: <rule_id>\t<IGNORE|INFO|WARN|FAIL>\t<description>
+#
+# HTML/browser-only policies are ignored on /openapi.json and JSON endpoints, while
+# injection, error disclosure, path traversal, and real runtime issues remain FAIL.
+10020	WARN	Anti-clickjacking Header (JSON API sets X-Frame-Options: DENY)
+10021	FAIL	X-Content-Type-Options Header Missing
+10035	WARN	Strict-Transport-Security Header Not Set (TLS terminates at ingress)
+10036	WARN	Server Leaks Version Information via Server Response Header Field
+10038	IGNORE	Content Security Policy Header Not Set (not applicable to JSON API)
+10049	IGNORE	Storable and Cacheable Content (handled via Cache-Control: no-store)
+10054	IGNORE	Cookie without SameSite Attribute (stateless API, no cookies)
+10096	IGNORE	Timestamp Disclosure - Unix (JSON payload timestamps expected)
+10109	IGNORE	Modern Web Application (JSON OpenAPI microservice)
+10202	IGNORE	Absence of Anti-CSRF Tokens (stateless JSON API)
+90022	FAIL	Application Error Disclosure
+90033	IGNORE	Loosely Scoped Cookie (stateless API, no cookies)

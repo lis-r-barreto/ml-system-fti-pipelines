@@ -7,10 +7,11 @@ import contextlib
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -37,6 +38,11 @@ from fti_pipelines.shared.ports.model_registry import (
     ModelRegistry,
     RegisteredModel,
     validate_model_name,
+)
+from fti_pipelines.training.artifact_security import (
+    ArtifactSecurityConfig,
+    ArtifactSecurityReport,
+    scan_model_artifacts,
 )
 from fti_pipelines.training.config import load_training_config
 from fti_pipelines.training.domains import TrainingDomainSpec, resolve_training_domain_spec
@@ -73,6 +79,7 @@ class TrainingResult:
     fairness_passed: bool = False
     serving_smoke_passed: bool = False
     champion_comparison_passed: bool = False
+    artifact_security_passed: bool = True
     gate_reasons: tuple[str, ...] = ()
     artifact_dir: str | None = None
     registry_backend: str = "in_memory"
@@ -108,6 +115,7 @@ class TrainingResult:
             "fairness_passed": self.fairness_passed,
             "serving_smoke_passed": self.serving_smoke_passed,
             "champion_comparison_passed": self.champion_comparison_passed,
+            "artifact_security_passed": self.artifact_security_passed,
             "gate_reasons": list(self.gate_reasons),
             "artifact_dir": self.artifact_dir,
             "registry_backend": self.registry_backend,
@@ -137,6 +145,8 @@ class TrainingPipeline:
         artifact_dir: str | Path | None = None,
         gate_config: CreditRiskGateConfig | None = None,
         value_skew_config: ValueSkewConfig | None = None,
+        artifact_security_config: ArtifactSecurityConfig | None = None,
+        artifact_scanner: Callable[[Sequence[str | Path]], ArtifactSecurityReport] | None = None,
         compute_backend: str = "cpu",
         executor: str = "local_python",
         pipeline_version: str = "v0.1.0",
@@ -156,6 +166,8 @@ class TrainingPipeline:
         self._artifact_dir = Path(artifact_dir) if artifact_dir is not None else None
         self._gate_config = gate_config or CreditRiskGateConfig()
         self._value_skew_config = value_skew_config or ValueSkewConfig()
+        self._artifact_security_config = artifact_security_config or ArtifactSecurityConfig()
+        self._artifact_scanner = artifact_scanner
         self._compute_backend = compute_backend
         self._executor = executor
         self._pipeline_version = pipeline_version
@@ -392,6 +404,19 @@ class TrainingPipeline:
             )
 
         native_path, onnx_path, preproc_path = self._persist_artifacts(run_dir, onnx_bytes)
+        security_report = self._scan_artifacts([native_path, onnx_path, preproc_path])
+        artifact_security_passed = security_report.passed
+        if not artifact_security_passed:
+            security_reasons = tuple(
+                f"artifact security gate failed: [{f.scanner}:{f.severity}] {f.detail}"
+                for f in security_report.findings
+            ) or ("artifact security gate failed",)
+            gate_result = replace(
+                gate_result,
+                passed=False,
+                reasons=(*gate_result.reasons, *security_reasons),
+            )
+
         report_path = self._persist_validation_report(
             run_dir=run_dir,
             run_id=run_id,
@@ -400,7 +425,26 @@ class TrainingPipeline:
             train_rows=len(train_df),
             holdout_rows=len(holdout_df),
             gate_result=gate_result,
+            artifact_security_passed=artifact_security_passed,
         )
+
+        if not artifact_security_passed:
+            return self._build_training_result(
+                gate_result=gate_result,
+                dataset_sha=dataset_sha,
+                rows_used=len(df),
+                challenger_registered=False,
+                challenger_version=None,
+                champion_version=self._version_of(
+                    self.model_registry.get_champion(self.model_name)
+                ),
+                previous_version=self._version_of(
+                    self.model_registry.get_previous(self.model_name)
+                ),
+                promoted=False,
+                artifact_dir=str(run_dir),
+                artifact_security_passed=False,
+            )
 
         ended_at = datetime.now(UTC).isoformat()
         candidate = self._build_registered_model(
@@ -419,6 +463,7 @@ class TrainingPipeline:
             started_at=started_at,
             ended_at=ended_at,
             gate_result=gate_result,
+            artifact_security_passed=artifact_security_passed,
         )
         registered_challenger = self.model_registry.register_challenger(candidate)
 
@@ -598,6 +643,11 @@ class TrainingPipeline:
 
         return str(native_path), str(onnx_path), str(preproc_path)
 
+    def _scan_artifacts(self, artifact_paths: Sequence[str | Path]) -> ArtifactSecurityReport:
+        if self._artifact_scanner is not None:
+            return self._artifact_scanner(artifact_paths)
+        return scan_model_artifacts(artifact_paths, config=self._artifact_security_config)
+
     def _persist_validation_report(
         self,
         *,
@@ -608,6 +658,7 @@ class TrainingPipeline:
         train_rows: int,
         holdout_rows: int,
         gate_result: CreditRiskGateResult,
+        artifact_security_passed: bool = True,
     ) -> str:
         report_path = run_dir / "validation_report.json"
         payload = {
@@ -632,6 +683,7 @@ class TrainingPipeline:
                 "serving_smoke_passed": gate_result.serving_smoke_passed,
                 "fairness_passed": gate_result.fairness_passed,
                 "champion_comparison_passed": gate_result.champion_comparison_passed,
+                "artifact_security_passed": artifact_security_passed,
             },
             "metrics": {
                 "roc_auc": gate_result.roc_auc,
@@ -676,6 +728,7 @@ class TrainingPipeline:
         started_at: str,
         ended_at: str,
         gate_result: CreditRiskGateResult,
+        artifact_security_passed: bool = True,
     ) -> RegisteredModel:
         git_sha = self._resolve_git_sha()
         dvc_lock_hash = self._resolve_dvc_lock_hash(self._dvc_lock_path)
@@ -691,6 +744,7 @@ class TrainingPipeline:
             "serving_smoke_passed": gate_result.serving_smoke_passed,
             "fairness_passed": gate_result.fairness_passed,
             "champion_comparison_passed": gate_result.champion_comparison_passed,
+            "artifact_security_passed": artifact_security_passed,
         }
         metrics: dict[str, float] = {
             "roc_auc": gate_result.roc_auc,
@@ -831,6 +885,7 @@ class TrainingPipeline:
         previous_version: int | None,
         promoted: bool,
         artifact_dir: str | None,
+        artifact_security_passed: bool = True,
     ) -> TrainingResult:
         return TrainingResult(
             model_name=self.model_name,
@@ -853,6 +908,7 @@ class TrainingPipeline:
             fairness_passed=gate_result.fairness_passed,
             serving_smoke_passed=gate_result.serving_smoke_passed,
             champion_comparison_passed=gate_result.champion_comparison_passed,
+            artifact_security_passed=artifact_security_passed,
             gate_reasons=gate_result.reasons,
             artifact_dir=artifact_dir,
             registry_backend=self._registry_backend_name(),
@@ -921,10 +977,13 @@ class TrainingPipeline:
         env_sha = os.environ.get("GIT_SHA")
         if env_sha:
             return env_sha.strip()
+        git_bin = shutil.which("git")
+        if git_bin is None:
+            return "unknown"
         try:
             return (
-                subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"],
+                subprocess.check_output(  # noqa: S603
+                    [git_bin, "rev-parse", "HEAD"],
                     stderr=subprocess.DEVNULL,
                 )
                 .decode("utf-8")
@@ -990,6 +1049,8 @@ def run_training(
     seed: int | None = None,
     gate_config: CreditRiskGateConfig | None = None,
     value_skew_config: ValueSkewConfig | None = None,
+    artifact_security_config: ArtifactSecurityConfig | None = None,
+    artifact_scanner: Callable[[Sequence[str | Path]], ArtifactSecurityReport] | None = None,
     compute_backend: str = "cpu",
     executor: str = "local_python",
     mlflow_tracking_uri: str | None = None,
@@ -1094,6 +1155,8 @@ def run_training(
         artifact_dir=artifact_dir,
         gate_config=resolved_gate_cfg,
         value_skew_config=resolved_skew_cfg,
+        artifact_security_config=artifact_security_config,
+        artifact_scanner=artifact_scanner,
         compute_backend=compute_backend,
         executor=executor,
         colab_gpu_type=colab_gpu_type,
