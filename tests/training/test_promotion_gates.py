@@ -56,9 +56,9 @@ def _dummy_registered_model(metrics: dict[str, float]) -> RegisteredModel:
         feature_view_version="v1",
         feature_schema_hash="abc123",
         dataset_sha256="def456",
-        native_model_path="/tmp/model.txt",
-        onnx_model_path="/tmp/model.onnx",
-        preprocessor_path="/tmp/preprocessor.joblib",
+        native_model_path="artifacts/model.txt",
+        onnx_model_path="artifacts/model.onnx",
+        preprocessor_path="artifacts/preprocessor.joblib",
         metrics=metrics,
     )
 

@@ -1,0 +1,96 @@
+rules:
+  - id: python-dangerous-eval-exec
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+    message: Avoid dynamic eval()/exec() execution on potentially untrusted inputs.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-94"
+
+  - id: python-unsafe-pickle-load
+    patterns:
+      - pattern-either:
+          - pattern: pickle.load(...)
+          - pattern: pickle.loads(...)
+          - pattern: _pickle.load(...)
+          - pattern: _pickle.loads(...)
+    message: Unsafe pickle deserialization can execute arbitrary code (CWE-502).
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-502"
+
+  - id: python-unsafe-yaml-load
+    patterns:
+      - pattern: yaml.load($DATA, ...)
+      - pattern-not: yaml.load($DATA, Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load($DATA, Loader=yaml.CSafeLoader, ...)
+    message: Use yaml.safe_load() or explicit SafeLoader instead of yaml.load().
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-502"
+
+  - id: python-subprocess-shell-true
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.check_call(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+    message: Avoid shell=True in subprocess calls to prevent command injection (CWE-78).
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-78"
+
+  - id: python-os-system-or-popen
+    patterns:
+      - pattern-either:
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+    message: Avoid os.system()/os.popen(); use subprocess with explicit argument lists.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-78"
+
+  - id: python-weak-hash-md5-sha1
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+    message: Weak hash algorithm (MD5/SHA-1); prefer SHA-256 or stronger.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      cwe: "CWE-327"
+
+  - id: dockerfile-user-root
+    patterns:
+      - pattern: USER root
+    message: Avoid running containers as root; use an explicit non-root user.
+    languages: [dockerfile]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-250"
+
+  - id: dockerfile-add-remote-url
+    pattern-regex: "(?i)^ADD\\s+https?://"
+    message: Avoid ADD with remote URLs; use curl/wget with checksum verification.
+    languages: [dockerfile]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-494"
+
+  - id: dockerfile-curl-pipe-shell
+    pattern-regex: "(?i)(curl|wget)[^\\n]*\\|\\s*(sh|bash)"
+    message: Avoid piping remote downloads directly into a shell without checksum verification.
+    languages: [dockerfile]
+    severity: ERROR
+    metadata:
+      cwe: "CWE-494"

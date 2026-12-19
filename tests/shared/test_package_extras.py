@@ -26,19 +26,28 @@ def test_pyproject_defines_isolated_pipeline_extras() -> None:
     assert project["dependencies"] == []
 
     optional = project["optional-dependencies"]
-    assert {"feature", "train", "serve", "dev"}.issubset(optional.keys())
+    assert {"feature", "train", "serve", "dev", "security"}.issubset(optional.keys())
 
     feature_pkgs = _extract_package_names(optional["feature"])
     train_pkgs = _extract_package_names(optional["train"])
     serve_pkgs = _extract_package_names(optional["serve"])
+    security_pkgs = _extract_package_names(optional["security"])
 
     assert {"feast", "numpy", "pandas", "pandera", "pyarrow"}.issubset(feature_pkgs)
-    assert feature_pkgs.isdisjoint({"lightgbm", "fastapi", "mlflow", "uvicorn"})
+    assert feature_pkgs.isdisjoint(
+        {"lightgbm", "fastapi", "mlflow", "uvicorn", "evidently", "fickling", "modelscan"}
+    )
 
     assert {"ml-system-fti-pipelines", "lightgbm", "mlflow", "onnxruntime"}.issubset(train_pkgs)
-    assert train_pkgs.isdisjoint({"fastapi", "uvicorn", "prometheus-client"})
+    assert train_pkgs.isdisjoint(
+        {"fastapi", "uvicorn", "prometheus-client", "evidently", "fickling", "modelscan"}
+    )
 
     assert {"ml-system-fti-pipelines", "fastapi", "mlflow", "onnxruntime", "uvicorn"}.issubset(
         serve_pkgs
     )
-    assert serve_pkgs.isdisjoint({"lightgbm", "skl2onnx", "onnxmltools"})
+    assert serve_pkgs.isdisjoint(
+        {"lightgbm", "skl2onnx", "onnxmltools", "evidently", "fickling", "modelscan"}
+    )
+
+    assert {"evidently", "fickling", "modelscan"}.issubset(security_pkgs)

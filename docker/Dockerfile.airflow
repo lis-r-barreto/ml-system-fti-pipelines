@@ -21,4 +21,6 @@ COPY --chown=airflow:0 dags ./dags
 
 RUN uv sync --frozen --no-dev --no-editable --extra feature
 
+USER airflow
+
 CMD ["airflow", "standalone"]

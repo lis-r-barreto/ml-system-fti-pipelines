@@ -343,7 +343,10 @@ class MlflowModelRegistry:
         )
         if failure is not None:
             return failure
-        assert previous is not None
+        if previous is None:
+            raise RuntimeError(
+                "Invariant violated: previous model missing after compatibility check."
+            )
 
         new_previous_version: int | None = None
         try:
