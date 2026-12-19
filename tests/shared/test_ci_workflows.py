@@ -316,7 +316,8 @@ def test_phase2_security_gates_configs_and_blocking_invariants() -> None:
     }
     assert expected_phase2_jobs.issubset(jobs.keys())
 
-    dast_steps = jobs["api-dast"]["steps"]
+    reusable_dast_data = _load_yaml(GITHUB_DIR / "workflows" / "reusable-api-dast.yml")
+    dast_steps = reusable_dast_data["jobs"]["api-dast"]["steps"]
     zap_step = next(
         step for step in dast_steps if "zaproxy/action-api-scan" in str(step.get("uses"))
     )
@@ -330,5 +331,170 @@ def test_phase2_security_gates_configs_and_blocking_invariants() -> None:
 
     open_pr_job = jobs["open-develop-pr"]
     assert expected_phase2_jobs.union(
-        {"governance-and-quality", "secret-scan", "dependency-scan", "workflow-audit"}
+        {
+            "governance-and-quality",
+            "secret-scan",
+            "dependency-scan",
+            "workflow-audit",
+            "module-feature",
+            "module-training",
+            "module-inference",
+        }
     ).issubset(set(open_pr_job["needs"]))
+
+
+def test_phase3_governance_artifacts_and_badges() -> None:
+    repo_slug = "lis-r-barreto/ml-system-fti-pipelines"
+
+    security_md = REPO_ROOT / "SECURITY.md"
+    assert security_md.is_file()
+    assert "security/advisories/new" in security_md.read_text(encoding="utf-8")
+
+    codeowners = GITHUB_DIR / "CODEOWNERS"
+    assert codeowners.is_file()
+    codeowners_text = codeowners.read_text(encoding="utf-8")
+    for protected_path in (
+        "/.github/",
+        "/SECURITY.md",
+        "/pyproject.toml",
+        "/uv.lock",
+        "/docker/",
+    ):
+        assert protected_path in codeowners_text, f"CODEOWNERS missing {protected_path}"
+
+    readme_md = REPO_ROOT / "README.md"
+    assert readme_md.is_file()
+    readme_text = readme_md.read_text(encoding="utf-8")
+    assert f"github.com/{repo_slug}/actions/workflows/ci.yml/badge.svg" in readme_text
+    assert f"github.com/{repo_slug}/actions/workflows/codeql.yml/badge.svg" in readme_text
+    assert f"github.com/{repo_slug}/actions/workflows/scorecard.yml/badge.svg" in readme_text
+    assert f"api.scorecard.dev/projects/github.com/{repo_slug}/badge" in readme_text
+
+
+def test_phase3_reusable_workflows_and_harden_runner() -> None:
+    reusable_files = [
+        "reusable-fti-module.yml",
+        "reusable-ml-security.yml",
+        "reusable-container-supply-chain.yml",
+        "reusable-api-dast.yml",
+    ]
+    for filename in reusable_files:
+        wf_path = GITHUB_DIR / "workflows" / filename
+        assert wf_path.is_file(), f"Missing reusable workflow: {filename}"
+        data = _load_yaml(wf_path)
+        assert data.get("permissions") == {}
+        triggers = data.get("on") or data.get(True)
+        assert isinstance(triggers, dict) and "workflow_call" in triggers
+
+    ci_data = _load_yaml(GITHUB_DIR / "workflows" / "ci.yml")
+    ci_jobs = ci_data["jobs"]
+    expected_callers = {
+        "module-feature": "./.github/workflows/reusable-fti-module.yml",
+        "module-training": "./.github/workflows/reusable-fti-module.yml",
+        "module-inference": "./.github/workflows/reusable-fti-module.yml",
+        "ml-security-and-drift": "./.github/workflows/reusable-ml-security.yml",
+        "container-and-iac-security": (
+            "./.github/workflows/reusable-container-supply-chain.yml"
+        ),
+        "api-dast": "./.github/workflows/reusable-api-dast.yml",
+    }
+    for job_name, expected_uses in expected_callers.items():
+        job = ci_jobs[job_name]
+        assert job["uses"] == expected_uses
+        assert "permissions" in job and isinstance(job["permissions"], dict)
+        assert job.get("secrets") != "inherit"
+        assert "detect-changes" in job["needs"]
+
+    required_names = {
+        "Governance, Lint, Typecheck, Boundaries & Tests",
+        "Conventional PR Title Lint",
+        "Secret Scan (Gitleaks)",
+    }
+    actual_names = {
+        str(job.get("name", "")) for job in ci_jobs.values() if isinstance(job, dict)
+    }
+    assert required_names.issubset(actual_names)
+
+    # Exact SHA pinning for every uses: ref is enforced generically by SHA_PIN_RE above.
+    all_workflow_names = [
+        "ci.yml",
+        "pr-promotion.yml",
+        *reusable_files,
+        "codeql.yml",
+        "scorecard.yml",
+    ]
+    for wf_name in all_workflow_names:
+        data = _load_yaml(GITHUB_DIR / "workflows" / wf_name)
+        for job_name, job in data["jobs"].items():
+            if "uses" in job or job_name == "check-visibility":
+                continue
+            steps = job.get("steps", [])
+            assert steps, f"{wf_name}:{job_name} has no steps"
+            first_step = steps[0]
+            assert str(first_step.get("uses", "")).startswith("step-security/harden-runner@"), (
+                f"{wf_name}:{job_name} first step must be Harden-Runner"
+            )
+            assert first_step.get("with", {}).get("egress-policy") == "audit"
+
+
+def test_phase3_cosign_slsa_codeql_and_scorecard() -> None:
+    supply_path = GITHUB_DIR / "workflows" / "reusable-container-supply-chain.yml"
+    supply_data = _load_yaml(supply_path)
+    supply_job = supply_data["jobs"]["container-and-supply-chain"]
+    assert supply_job["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    supply_steps = supply_job["steps"]
+    assert any(
+        str(step.get("uses", "")).startswith("sigstore/cosign-installer@")
+        for step in supply_steps
+    )
+    attest_step = next(
+        step
+        for step in supply_steps
+        if str(step.get("uses", "")).startswith("actions/attest-build-provenance@")
+    )
+    assert attest_step.get("if") == "inputs.is_public"
+    assert any(
+        str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        for step in supply_steps
+    )
+    supply_text = supply_path.read_text(encoding="utf-8")
+    assert "cosign sign-blob" in supply_text
+    assert "cosign verify-blob" in supply_text
+    assert "cosign signing-config create" in supply_text
+    assert "--insecure-ignore-tlog" in supply_text
+    assert '"$tmp_dir/sbom.sigstore.json"' in supply_text
+
+    scorecard_data = _load_yaml(GITHUB_DIR / "workflows" / "scorecard.yml")
+    assert scorecard_data.get("permissions") == {}
+    sc_analysis = scorecard_data["jobs"]["analysis"]
+    assert sc_analysis["if"] == "needs.check-visibility.outputs.is_public == 'true'"
+    sc_steps = sc_analysis["steps"]
+    sc_step = next(
+        step
+        for step in sc_steps
+        if str(step.get("uses", "")).startswith("ossf/scorecard-action@")
+    )
+    assert sc_step["with"]["publish_results"] is True
+    assert any(
+        str(step.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
+        for step in sc_steps
+    )
+
+    codeql_data = _load_yaml(GITHUB_DIR / "workflows" / "codeql.yml")
+    assert codeql_data.get("permissions") == {}
+    cq_analyze = codeql_data["jobs"]["analyze"]
+    assert cq_analyze["if"] == "needs.check-visibility.outputs.is_public == 'true'"
+    assert set(cq_analyze["strategy"]["matrix"]["language"]) == {"python", "actions"}
+    cq_steps = cq_analyze["steps"]
+    assert any(
+        str(step.get("uses", "")).startswith("github/codeql-action/init@")
+        for step in cq_steps
+    )
+    assert any(
+        str(step.get("uses", "")).startswith("github/codeql-action/analyze@")
+        for step in cq_steps
+    )
