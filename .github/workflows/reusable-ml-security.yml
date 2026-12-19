@@ -1,0 +1,47 @@
+name: Reusable - ML Security & Drift
+
+on:
+  workflow_call:
+    inputs:
+      is_public:
+        description: Whether the repository is public (enables public-tier Harden-Runner)
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  ml-security-and-drift:
+    name: ML Security & Data Drift (ModelScan, Fickling, Pandera, Evidently)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner (audit egress)
+        if: inputs.is_public
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra feature --extra train --extra security --extra dev"
+      - name: Run Pandera + Evidently AI drift gate verification
+        run: uv run python -m fti_pipelines.shared.core.drift --require-evidently
+      - name: Run ModelScan + Fickling artifact security gate (smoke train)
+        run: uv run python -m fti_pipelines.training.artifact_security --smoke-train --require-scanners
+      - name: Publish ML Security Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### ML Security & Drift Summary"
+            echo "| Check | Status |"
+            echo "| --- | --- |"
+            echo "| Pandera + Evidently AI Drift & ModelScan + Fickling | \`${JOB_STATUS}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

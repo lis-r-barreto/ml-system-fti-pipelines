@@ -95,6 +95,10 @@ SPEC-*.md
 GLOSSARY.md
 .scratch/
 
+# Public portfolio root markdown files explicitly tracked in Git
+!README.md
+!SECURITY.md
+
 # DVC / Feast / MLflow / Pipeline artifacts
 .dvc/config.local
 .dvc/tmp/
