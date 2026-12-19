@@ -343,24 +343,12 @@ def test_phase2_security_gates_configs_and_blocking_invariants() -> None:
     ).issubset(set(open_pr_job["needs"]))
 
 
-def test_phase3_supply_chain_hardening_and_governance_invariants() -> None:
+def test_phase3_governance_artifacts_and_badges() -> None:
     repo_slug = "lis-r-barreto/ml-system-fti-pipelines"
-    harden_runner_ref = (
-        "step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c"
-    )
-    cosign_installer_ref = (
-        "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab"
-    )
-    attest_ref = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8"
-    upload_artifact_ref = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
-    scorecard_ref = "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5"
-    codeql_sha = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"
 
-    # Governance artifacts
     security_md = REPO_ROOT / "SECURITY.md"
     assert security_md.is_file()
-    security_text = security_md.read_text(encoding="utf-8")
-    assert "security/advisories/new" in security_text
+    assert "security/advisories/new" in security_md.read_text(encoding="utf-8")
 
     codeowners = GITHUB_DIR / "CODEOWNERS"
     assert codeowners.is_file()
@@ -382,7 +370,8 @@ def test_phase3_supply_chain_hardening_and_governance_invariants() -> None:
     assert f"github.com/{repo_slug}/actions/workflows/scorecard.yml/badge.svg" in readme_text
     assert f"api.scorecard.dev/projects/github.com/{repo_slug}/badge" in readme_text
 
-    # Reusable workflows (workflow_call)
+
+def test_phase3_reusable_workflows_and_harden_runner() -> None:
     reusable_files = [
         "reusable-fti-module.yml",
         "reusable-ml-security.yml",
@@ -416,7 +405,6 @@ def test_phase3_supply_chain_hardening_and_governance_invariants() -> None:
         assert job.get("secrets") != "inherit"
         assert "detect-changes" in job["needs"]
 
-    # Preserve branch-protection required status check names.
     required_names = {
         "Governance, Lint, Typecheck, Boundaries & Tests",
         "Conventional PR Title Lint",
@@ -427,7 +415,7 @@ def test_phase3_supply_chain_hardening_and_governance_invariants() -> None:
     }
     assert required_names.issubset(actual_names)
 
-    # Harden-Runner present as first step on all runner jobs across workflows.
+    # Exact SHA pinning for every uses: ref is enforced generically by SHA_PIN_RE above.
     all_workflow_names = [
         "ci.yml",
         "pr-promotion.yml",
@@ -443,15 +431,15 @@ def test_phase3_supply_chain_hardening_and_governance_invariants() -> None:
             steps = job.get("steps", [])
             assert steps, f"{wf_name}:{job_name} has no steps"
             first_step = steps[0]
-            assert first_step.get("uses") == harden_runner_ref, (
+            assert str(first_step.get("uses", "")).startswith("step-security/harden-runner@"), (
                 f"{wf_name}:{job_name} first step must be Harden-Runner"
             )
             assert first_step.get("with", {}).get("egress-policy") == "audit"
 
-    # Cosign + SLSA provenance in reusable-container-supply-chain.yml
-    supply_data = _load_yaml(
-        GITHUB_DIR / "workflows" / "reusable-container-supply-chain.yml"
-    )
+
+def test_phase3_cosign_slsa_codeql_and_scorecard() -> None:
+    supply_path = GITHUB_DIR / "workflows" / "reusable-container-supply-chain.yml"
+    supply_data = _load_yaml(supply_path)
     supply_job = supply_data["jobs"]["container-and-supply-chain"]
     assert supply_job["permissions"] == {
         "contents": "read",
@@ -459,46 +447,53 @@ def test_phase3_supply_chain_hardening_and_governance_invariants() -> None:
         "attestations": "write",
     }
     supply_steps = supply_job["steps"]
-    assert any(step.get("uses") == cosign_installer_ref for step in supply_steps)
-    attest_step = next(step for step in supply_steps if step.get("uses") == attest_ref)
+    assert any(
+        str(step.get("uses", "")).startswith("sigstore/cosign-installer@")
+        for step in supply_steps
+    )
+    attest_step = next(
+        step
+        for step in supply_steps
+        if str(step.get("uses", "")).startswith("actions/attest-build-provenance@")
+    )
     assert attest_step.get("if") == "inputs.is_public"
-    assert any(step.get("uses") == upload_artifact_ref for step in supply_steps)
-    supply_text = (
-        GITHUB_DIR / "workflows" / "reusable-container-supply-chain.yml"
-    ).read_text(encoding="utf-8")
+    assert any(
+        str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        for step in supply_steps
+    )
+    supply_text = supply_path.read_text(encoding="utf-8")
     assert "cosign sign-blob" in supply_text
     assert "cosign verify-blob" in supply_text
     assert "--no-signing-config" in supply_text
+    assert '"$tmp_dir/sbom.sigstore.json"' in supply_text
 
-    # OpenSSF Scorecard workflow (visibility-guarded)
-    scorecard_path = GITHUB_DIR / "workflows" / "scorecard.yml"
-    assert scorecard_path.is_file()
-    scorecard_data = _load_yaml(scorecard_path)
+    scorecard_data = _load_yaml(GITHUB_DIR / "workflows" / "scorecard.yml")
     assert scorecard_data.get("permissions") == {}
     sc_analysis = scorecard_data["jobs"]["analysis"]
     assert sc_analysis["if"] == "needs.check-visibility.outputs.is_public == 'true'"
     sc_steps = sc_analysis["steps"]
-    sc_step = next(step for step in sc_steps if step.get("uses") == scorecard_ref)
+    sc_step = next(
+        step
+        for step in sc_steps
+        if str(step.get("uses", "")).startswith("ossf/scorecard-action@")
+    )
     assert sc_step["with"]["publish_results"] is True
     assert any(
-        step.get("uses") == f"github/codeql-action/upload-sarif@{codeql_sha}"
+        str(step.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
         for step in sc_steps
     )
 
-    # CodeQL workflow (visibility-guarded)
-    codeql_path = GITHUB_DIR / "workflows" / "codeql.yml"
-    assert codeql_path.is_file()
-    codeql_data = _load_yaml(codeql_path)
+    codeql_data = _load_yaml(GITHUB_DIR / "workflows" / "codeql.yml")
     assert codeql_data.get("permissions") == {}
     cq_analyze = codeql_data["jobs"]["analyze"]
     assert cq_analyze["if"] == "needs.check-visibility.outputs.is_public == 'true'"
     assert set(cq_analyze["strategy"]["matrix"]["language"]) == {"python", "actions"}
     cq_steps = cq_analyze["steps"]
     assert any(
-        step.get("uses") == f"github/codeql-action/init@{codeql_sha}"
+        str(step.get("uses", "")).startswith("github/codeql-action/init@")
         for step in cq_steps
     )
     assert any(
-        step.get("uses") == f"github/codeql-action/analyze@{codeql_sha}"
+        str(step.get("uses", "")).startswith("github/codeql-action/analyze@")
         for step in cq_steps
     )

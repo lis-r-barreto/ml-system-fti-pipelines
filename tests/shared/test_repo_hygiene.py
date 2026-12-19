@@ -9,7 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_TRACKED_MARKDOWN = {"README.md", "SECURITY.md"}
 
 
-def test_no_docs_or_markdown_files_are_tracked() -> None:
+def test_only_allowed_root_markdown_files_are_tracked() -> None:
     docs_result = subprocess.run(
         ["git", "ls-files", "docs/**"],
         cwd=REPO_ROOT,

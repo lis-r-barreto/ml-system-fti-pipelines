@@ -101,11 +101,11 @@ jobs:
           COSIGN_PASSWORD="" cosign sign-blob --yes \
             --key "$tmp_dir/ephemeral.key" \
             --no-signing-config \
-            --bundle fti-inference-api.sbom.cdx.json.sigstore.json \
+            --bundle "$tmp_dir/sbom.sigstore.json" \
             fti-inference-api.sbom.cdx.json
           cosign verify-blob \
             --key "$tmp_dir/ephemeral.pub" \
-            --bundle fti-inference-api.sbom.cdx.json.sigstore.json \
+            --bundle "$tmp_dir/sbom.sigstore.json" \
             --rekor-threshold=0 \
             --timestamp-threshold=0 \
             fti-inference-api.sbom.cdx.json
@@ -114,11 +114,10 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: fti-inference-api.sbom.cdx.json
-      - name: Upload signed SBOM artifact
+      - name: Upload SBOM artifact (and keyless signature bundle when public)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fti-inference-api-sbom-and-signature
-          path: |
-            fti-inference-api.sbom.cdx.json
-            fti-inference-api.sbom.cdx.json.sigstore.json
+          path: fti-inference-api.sbom.cdx.json*
+          if-no-files-found: error
           retention-days: 14
