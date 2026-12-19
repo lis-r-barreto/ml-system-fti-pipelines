@@ -292,6 +292,29 @@ def test_fickling_rejects_builtins_getattr_and_nested_compression(tmp_path: Path
 def test_pickletools_fallback_catches_malicious_payload(tmp_path: Path) -> None:
     from fti_pipelines.training.artifact_security import _run_pickletools_fallback
 
+    # Benign real TabularPreprocessor joblib has zero false positives.
+    df = pd.DataFrame(
+        {
+            "customer_id": ["c1", "c2", "c3", "c4"],
+            "age_years": [25, 30, 40, 50],
+            "income_annual": [50_000.0, 60_000.0, 70_000.0, 80_000.0],
+            "home_ownership": ["RENT", "OWN", "MORTGAGE", "OTHER"],
+            "default_label": [0, 1, 0, 1],
+        }
+    )
+    preprocessor = TabularPreprocessor()
+    preprocessor.fit(df, target_column="default_label")
+    preproc_path = tmp_path / "preprocessor.joblib"
+    preprocessor.save(preproc_path)
+    assert (
+        _run_pickletools_fallback(
+            preproc_path.read_bytes(),
+            display_path=str(preproc_path),
+            config=ArtifactSecurityConfig(),
+        )
+        == []
+    )
+
     evil_bytes = pickle.dumps(_MaliciousPayload())
     findings = _run_pickletools_fallback(
         evil_bytes,

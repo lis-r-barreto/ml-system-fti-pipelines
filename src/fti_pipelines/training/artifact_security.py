@@ -385,6 +385,102 @@ def _probe_scanner(
     return True, []
 
 
+_PUSH_STR_OPCODES = frozenset(
+    {
+        "SHORT_BINUNICODE",
+        "BINUNICODE",
+        "UNICODE",
+        "BINUNICODE8",
+        "STRING",
+        "BINSTRING",
+        "SHORT_BINSTRING",
+    }
+)
+_PUSH_PLACEHOLDER_OPCODES = frozenset(
+    {
+        "EMPTY_TUPLE",
+        "EMPTY_LIST",
+        "EMPTY_DICT",
+        "EMPTY_SET",
+        "NONE",
+        "NEWTRUE",
+        "NEWFALSE",
+        "INT",
+        "BININT",
+        "BININT1",
+        "BININT2",
+        "LONG",
+        "LONG1",
+        "LONG4",
+        "BINFLOAT",
+        "FLOAT",
+        "BINBYTES",
+        "SHORT_BINBYTES",
+        "BINBYTES8",
+        "BYTEARRAY8",
+        "EMPTY_OBJ",
+    }
+)
+_COLLAPSE_MARK_OPCODES = frozenset({"TUPLE", "LIST", "DICT", "FROZENSET"})
+
+
+def _extract_pickle_globals(data: bytes) -> list[tuple[str, str]]:
+    """Extract `(module, attr)` globals using a memo-aware `pickletools` stack walk."""
+    found: list[tuple[str, str]] = []
+    stack: list[str | None] = []
+    memo: dict[object, str | None] = {}
+    marks: list[int] = []
+    for opcode, arg, _pos in pickletools.genops(io.BytesIO(data)):
+        name = opcode.name
+        if name in _PUSH_STR_OPCODES:
+            stack.append(arg if isinstance(arg, str) else None)
+        elif name == "MARK":
+            marks.append(len(stack))
+        elif name == "POP" and stack:
+            stack.pop()
+        elif name == "POP_MARK" and marks:
+            del stack[marks.pop() :]
+        elif name == "MEMOIZE" and stack:
+            memo[len(memo)] = stack[-1]
+        elif name in {"PUT", "BINPUT", "LONG_BINPUT"} and stack:
+            memo[arg] = stack[-1]
+        elif name in {"GET", "BINGET", "LONG_BINGET"}:
+            stack.append(memo.get(arg))
+        elif name == "GLOBAL" and isinstance(arg, str):
+            parts = arg.split(" ", maxsplit=1)
+            mod_name = parts[0]
+            attr_name = parts[1] if len(parts) > 1 else ""
+            found.append((mod_name, attr_name))
+            stack.append(f"{mod_name}.{attr_name}")
+        elif name == "STACK_GLOBAL" and len(stack) >= 2:
+            attr_val = stack.pop()
+            mod_val = stack.pop()
+            if not isinstance(mod_val, str) or not isinstance(attr_val, str):
+                found.append(("<non-string>", "<non-string>"))
+                stack.append(None)
+            else:
+                found.append((mod_val, attr_val))
+                stack.append(f"{mod_val}.{attr_val}")
+        elif name in _PUSH_PLACEHOLDER_OPCODES:
+            stack.append(None)
+        elif name == "TUPLE1" and stack:
+            stack[-1:] = [None]
+        elif name == "TUPLE2" and len(stack) >= 2:
+            stack[-2:] = [None]
+        elif name == "TUPLE3" and len(stack) >= 3:
+            stack[-3:] = [None]
+        elif name in _COLLAPSE_MARK_OPCODES and marks:
+            del stack[marks.pop() :]
+            stack.append(None)
+        elif name in {"REDUCE", "NEWOBJ", "BUILD"} and len(stack) >= 2:
+            stack[-2:] = [None]
+        elif name == "NEWOBJ_EX" and len(stack) >= 3:
+            stack[-3:] = [None]
+        elif name == "STOP":
+            break
+    return found
+
+
 def _run_pickletools_fallback(
     data: bytes,
     *,
@@ -392,38 +488,17 @@ def _run_pickletools_fallback(
     config: ArtifactSecurityConfig,
 ) -> list[ArtifactSecurityFinding]:
     findings: list[ArtifactSecurityFinding] = []
-    stack: list[str] = []
     try:
-        for opcode, arg, _pos in pickletools.genops(io.BytesIO(data)):
-            if opcode.name in {"SHORT_BINUNICODE", "BINUNICODE", "UNICODE"} and isinstance(
-                arg, str
-            ):
-                stack.append(arg)
-            elif opcode.name == "GLOBAL" and isinstance(arg, str):
-                parts = arg.split(" ", maxsplit=1)
-                mod_name = parts[0]
-                attr_name = parts[1] if len(parts) > 1 else ""
-                if _is_disallowed_global(mod_name, attr_name, config):
-                    findings.append(
-                        ArtifactSecurityFinding(
-                            scanner="pickletools",
-                            path=display_path,
-                            severity="CRITICAL",
-                            detail=f"disallowed GLOBAL opcode: {arg}",
-                        )
+        for mod_name, attr_name in _extract_pickle_globals(data):
+            if _is_disallowed_global(mod_name, attr_name, config):
+                findings.append(
+                    ArtifactSecurityFinding(
+                        scanner="pickletools",
+                        path=display_path,
+                        severity="CRITICAL",
+                        detail=f"disallowed pickle global: {mod_name}.{attr_name}",
                     )
-            elif opcode.name == "STACK_GLOBAL" and len(stack) >= 2:
-                attr_name = stack.pop()
-                mod_name = stack.pop()
-                if _is_disallowed_global(mod_name, attr_name, config):
-                    findings.append(
-                        ArtifactSecurityFinding(
-                            scanner="pickletools",
-                            path=display_path,
-                            severity="CRITICAL",
-                            detail=f"disallowed STACK_GLOBAL opcode: {mod_name}.{attr_name}",
-                        )
-                    )
+                )
     except ValueError as exc:
         findings.append(
             ArtifactSecurityFinding(
