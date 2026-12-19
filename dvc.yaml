@@ -1,0 +1,256 @@
+stages:
+  feature_ingest:
+    cmd: >-
+      uv run python -m fti_pipelines.feature.pipeline
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --raw-dir ${feature_ingest.raw_dir}
+      --data-source ${feature_ingest.data_source}
+      --store-type ${feature_ingest.store_type}
+      --domain ${feature_ingest.domain}
+      --num-customers ${feature_ingest.num_customers}
+      --backfill-days ${feature_ingest.backfill_days}
+      --seed ${feature_ingest.seed}
+      --incremental-batches ${feature_ingest.incremental_batches}
+    deps:
+      - src/fti_pipelines/feature/pipeline.py
+      - feature_repo/feature_store.yaml
+      - feature_repo/feature_views.py
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - feature_ingest.data_source
+      - feature_ingest.raw_dir
+      - feature_ingest.store_type
+      - feature_ingest.domain
+      - feature_ingest.num_customers
+      - feature_ingest.backfill_days
+      - feature_ingest.seed
+      - feature_ingest.incremental_batches
+    outs:
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/credit_applications.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+      - feature_repo/data/online_store.db
+
+  train_credit_batch:
+    cmd: >-
+      uv run python -m fti_pipelines.training.pipeline
+      --config ${training.credit_batch.config_path}
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --artifact-dir ${training.artifact_dir}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/training/pipeline.py
+      - configs/credit_risk.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/credit_applications.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - training.artifact_dir
+      - training.credit_batch.config_path
+    outs:
+      - artifacts/models/credit_risk_batch
+
+  train_fraud_batch:
+    cmd: >-
+      uv run python -m fti_pipelines.training.pipeline
+      --config ${training.fraud_batch.config_path}
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --artifact-dir ${training.artifact_dir}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/training/pipeline.py
+      - configs/fraud_batch.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - training.artifact_dir
+      - training.fraud_batch.config_path
+    outs:
+      - artifacts/models/fraud_batch
+
+  train_churn_batch:
+    cmd: >-
+      uv run python -m fti_pipelines.training.pipeline
+      --config ${training.churn_batch.config_path}
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --artifact-dir ${training.artifact_dir}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/training/pipeline.py
+      - configs/churn_batch.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - training.artifact_dir
+      - training.churn_batch.config_path
+    outs:
+      - artifacts/models/churn_batch
+
+  train_fraud_online:
+    cmd: >-
+      uv run python -m fti_pipelines.training.pipeline
+      --config ${training.fraud_online.config_path}
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --artifact-dir ${training.artifact_dir}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/training/pipeline.py
+      - configs/fraud_online.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - training.artifact_dir
+      - training.fraud_online.config_path
+    outs:
+      - artifacts/models/fraud_online
+
+  infer_credit_batch:
+    cmd: >-
+      uv run python -m fti_pipelines.inference.batch.pipeline
+      --store-type batch
+      --domain credit
+      --config ${inference.credit_batch.config_path}
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --output-dir ${inference.credit_batch.output_dir}
+      --model-resolution ${inference.model_resolution}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/inference/batch/pipeline.py
+      - src/fti_pipelines/inference/batch/credit_risk_scorer.py
+      - configs/credit_risk.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/credit_applications.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+      - artifacts/models/credit_risk_batch
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - inference.model_resolution
+      - inference.credit_batch.config_path
+      - inference.credit_batch.output_dir
+    outs:
+      - artifacts/predictions/credit_risk_batch/latest_predictions.parquet
+      - artifacts/predictions/credit_risk_batch/prediction_logs.jsonl
+    metrics:
+      - artifacts/predictions/credit_risk_batch/portfolio_summary.json:
+          cache: false
+
+  infer_fraud_batch:
+    cmd: >-
+      uv run python -m fti_pipelines.inference.batch.pipeline
+      --store-type batch
+      --domain fraud
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --output-dir ${inference.fraud_batch.output_dir}
+      --model-resolution ${inference.model_resolution}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/inference/batch/pipeline.py
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+      - artifacts/models/fraud_batch
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - inference.model_resolution
+      - inference.fraud_batch.output_dir
+    outs:
+      - artifacts/predictions/fraud_batch/latest_predictions.parquet
+      - artifacts/predictions/fraud_batch/prediction_logs.jsonl
+    metrics:
+      - artifacts/predictions/fraud_batch/summary.json:
+          cache: false
+
+  infer_churn_batch:
+    cmd: >-
+      uv run python -m fti_pipelines.inference.batch.pipeline
+      --store-type batch
+      --domain churn
+      --repo-path ${feast.repo_path}
+      --data-dir ${feast.data_dir}
+      --output-dir ${inference.churn_batch.output_dir}
+      --model-resolution ${inference.model_resolution}
+      --mlflow-tracking-uri ${mlflow.tracking_uri}
+      --mlflow-experiment ${mlflow.experiment_name}
+      --mlflow-environment ${mlflow.environment}
+    deps:
+      - src/fti_pipelines/inference/batch/pipeline.py
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/registry.db
+      - feature_repo/data/_schema_hashes.json
+      - artifacts/models/churn_batch
+    params:
+      - feast.repo_path
+      - feast.data_dir
+      - mlflow.tracking_uri
+      - mlflow.experiment_name
+      - mlflow.environment
+      - inference.model_resolution
+      - inference.churn_batch.output_dir
+    outs:
+      - artifacts/predictions/churn_batch/latest_predictions.parquet
+      - artifacts/predictions/churn_batch/prediction_logs.jsonl
+    metrics:
+      - artifacts/predictions/churn_batch/summary.json:
+          cache: false

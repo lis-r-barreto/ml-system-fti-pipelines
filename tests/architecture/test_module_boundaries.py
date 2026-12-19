@@ -145,3 +145,24 @@ def test_pyproject_configures_importlinter_contracts() -> None:
         "fti_pipelines.training",
         "fti_pipelines.inference",
     }
+
+
+def test_retired_v010_skeleton_packages_do_not_exist() -> None:
+    retired = {
+        "feature_pipeline",
+        "feature_store",
+        "training_pipeline",
+        "model_registry",
+        "inference_pipeline",
+    }
+    subpackages = {
+        entry.name
+        for entry in PACKAGE_ROOT.iterdir()
+        if entry.is_dir() and entry.name != "__pycache__"
+    }
+    assert subpackages.isdisjoint(retired), (
+        f"Retired v0.1.0 skeleton packages still present: {sorted(subpackages & retired)}"
+    )
+    assert subpackages == set(MODULAR_ROOTS), (
+        f"Unexpected subpackages under src/fti_pipelines: {sorted(subpackages)}"
+    )

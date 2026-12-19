@@ -87,20 +87,6 @@ ignore_missing_imports = true
 target-version = "py312"
 line-length = 100
 src = ["src", "tests", "feature_repo"]
-# Temporary expand-phase exclusion until the v0.1.0 skeleton is retired in #21
-extend-exclude = [
-    "src/fti_pipelines/feature_pipeline",
-    "src/fti_pipelines/feature_store",
-    "src/fti_pipelines/inference_pipeline",
-    "src/fti_pipelines/model_registry",
-    "src/fti_pipelines/training_pipeline",
-    "tests/test_ai_system_class_determination.py",
-    "tests/test_feature_pipeline_connector.py",
-    "tests/test_fti_end_to_end_integration.py",
-    "tests/test_gitflow_workflow.py",
-    "tests/test_inference_pipeline_connector.py",
-    "tests/test_training_pipeline_connector.py",
-]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
