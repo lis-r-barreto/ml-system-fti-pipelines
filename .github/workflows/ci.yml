@@ -348,7 +348,12 @@ jobs:
         run: |
           set -euo pipefail
           docker build -f docker/Dockerfile.api -t fti-inference-api:dast .
+          docker volume create fti-dast-feast >/dev/null
+          docker run --rm -v fti-dast-feast:/app/feature_repo/data \
+            fti-inference-api:dast \
+            python -c "from fti_pipelines.shared.adapters import FeastFeatureStore; FeastFeatureStore(repo_path='/app/feature_repo', data_dir='/app/feature_repo/data', apply_on_init=True, read_only=False)"
           docker run -d --name fti-api-dast -p 127.0.0.1:8000:8000 \
+            -v fti-dast-feast:/app/feature_repo/data:ro \
             -e PRELOAD_MODELS=false \
             fti-inference-api:dast
           ready="false"
@@ -378,7 +383,9 @@ jobs:
       - name: Tear down ephemeral FastAPI container
         if: always()
         shell: bash
-        run: docker rm -f fti-api-dast || true
+        run: |
+          docker rm -f fti-api-dast || true
+          docker volume rm -f fti-dast-feast || true
 
   open-develop-pr:
     name: "Open PR: feature/* -> develop (manual merge)"
