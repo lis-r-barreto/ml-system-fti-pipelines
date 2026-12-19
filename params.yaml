@@ -1,0 +1,39 @@
+feast:
+  repo_path: feature_repo
+  data_dir: feature_repo/data
+
+feature_ingest:
+  data_source: auto
+  raw_dir: data/raw
+  store_type: real_time
+  domain: fraud
+  num_customers: 120
+  backfill_days: 90
+  seed: 42
+  incremental_batches: 1
+
+mlflow:
+  tracking_uri: sqlite:///artifacts/mlflow/mlflow.db
+  experiment_name: fti_pipelines
+  environment: local
+
+training:
+  artifact_dir: artifacts/models
+  credit_batch:
+    config_path: configs/credit_risk.yaml
+  fraud_batch:
+    config_path: configs/fraud_batch.yaml
+  churn_batch:
+    config_path: configs/churn_batch.yaml
+  fraud_online:
+    config_path: configs/fraud_online.yaml
+
+inference:
+  model_resolution: champion_or_latest
+  credit_batch:
+    config_path: configs/credit_risk.yaml
+    output_dir: artifacts/predictions/credit_risk_batch
+  fraud_batch:
+    output_dir: artifacts/predictions/fraud_batch
+  churn_batch:
+    output_dir: artifacts/predictions/churn_batch
