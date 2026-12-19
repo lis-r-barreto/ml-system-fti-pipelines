@@ -69,6 +69,16 @@ def test_health_ready_models_and_reload_routes(tmp_path: Path) -> None:
         assert health.headers.get("x-content-type-options") == "nosniff"
         assert health.headers.get("x-frame-options") == "DENY"
         assert health.headers.get("cache-control") == "no-store"
+        assert health.headers.get("cross-origin-resource-policy") == "same-origin"
+
+        # Untrusted model_name must never be reflected into Prometheus /metrics labels.
+        xss_probe = "<script>alert(1);</script>"
+        for reload_path in ("/reload-models", "/models/reload"):
+            bad_reload = client.post(reload_path, params={"model_name": xss_probe})
+            assert bad_reload.status_code == 422
+        metrics_resp = client.get("/metrics")
+        assert metrics_resp.status_code == 200
+        assert "<script>" not in metrics_resp.text
 
         ready = client.get("/ready")
         assert ready.status_code == 200

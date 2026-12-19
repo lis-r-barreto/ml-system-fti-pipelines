@@ -302,6 +302,7 @@ def create_app(
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("X-Frame-Options", "DENY")
             response.headers.setdefault("Cache-Control", "no-store")
+            response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
             status_code = str(response.status_code)
             return response
         finally:
@@ -325,13 +326,22 @@ def create_app(
                 status_class=status_class,
             ).observe(elapsed)
 
+    known_model_names = frozenset(list_known_domain_models().keys())
+
+    def _safe_metric_model_label(model_name: str | None) -> str:
+        if model_name is None:
+            return "all"
+        if model_name in known_model_names or model_name in active_model_labels:
+            return model_name
+        return "unknown"
+
     def _execute_reload(model_name: str | None) -> ReloadResponse:
-        target_label = "all" if model_name is None else (model_name or "<empty>")
+        target_label = _safe_metric_model_label(model_name)
         try:
             reloaded = loader.reload(model_name=model_name)
         except ValueError as exc:
             resolved_metrics.model_reloads_total.labels(
-                model_name=target_label, outcome="invalid"
+                model_name="invalid", outcome="invalid"
             ).inc()
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except LookupError as exc:
@@ -380,13 +390,13 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except LookupError as exc:
             resolved_metrics.errors_total.labels(
-                model_name=model_name, error_type="ModelNotFound"
+                model_name=_safe_metric_model_label(model_name), error_type="ModelNotFound"
             ).inc()
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
-            logger.exception("Failed to load model %s", model_name)
+            logger.exception("Failed to load model %s", _safe_metric_model_label(model_name))
             resolved_metrics.errors_total.labels(
-                model_name=model_name, error_type=type(exc).__name__
+                model_name=_safe_metric_model_label(model_name), error_type=type(exc).__name__
             ).inc()
             raise HTTPException(status_code=500, detail="Failed to load model.") from exc
 
