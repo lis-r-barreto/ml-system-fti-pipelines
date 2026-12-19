@@ -10,6 +10,8 @@ import pandas as pd
 import pytest
 
 from fti_pipelines.feature.csv_loader import (
+    TutorialCsvSources,
+    download_tutorial_csvs,
     generate_incremental_from_backfill,
     has_tutorial_csvs,
     load_tutorial_csv_backfill,
@@ -175,3 +177,21 @@ def test_hybrid_incremental_batch_bootstraps_from_csv_with_optional_drift(tmp_pa
     assert float(drifted.credit_applications["dti_ratio"].mean()) > (
         float(nominal.credit_applications["dti_ratio"].mean()) + 0.15
     )
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///etc/passwd",
+        "ftp://example.com/data.csv",
+        "https://",
+        "not-a-url",
+    ],
+)
+def test_download_tutorial_csvs_rejects_disallowed_url_schemes(
+    tmp_path: Path,
+    bad_url: str,
+) -> None:
+    sources = TutorialCsvSources(applications_url=bad_url)
+    with pytest.raises(ValueError, match="http"):
+        download_tutorial_csvs(tmp_path, sources=sources)

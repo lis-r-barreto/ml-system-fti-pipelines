@@ -825,3 +825,13 @@ def test_plan_feature_to_develop_pr_does_not_abort_on_historical_non_conventiona
     assert plan.action == "create"
     assert plan.title == "feat: merge feature 05b-06-cicd-hardening into develop"
     assert plan.auto_merge is False
+
+
+def test_cli_rejects_git_option_injection_in_refs(capsys: pytest.CaptureFixture[str]) -> None:
+    from fti_pipelines.shared.governance.cli import main
+
+    assert main(["validate-commits", "--commit-range=--exec=id"]) == 1
+    assert "Invalid git" in capsys.readouterr().err
+
+    assert main(["resolve-release-tag", "--commit-ref=--format=%H"]) == 1
+    assert "Invalid git" in capsys.readouterr().err

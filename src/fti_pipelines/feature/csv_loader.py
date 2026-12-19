@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import tempfile
+import urllib.parse
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -74,6 +75,12 @@ def has_tutorial_csvs(raw_dir: str | Path) -> bool:
     return all((base / filename).is_file() for filename in DEFAULT_TUTORIAL_CSV_URLS)
 
 
+def _validate_download_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"Only http/https URLs are permitted for CSV download: {url!r}")
+
+
 def download_tutorial_csvs(
     raw_dir: str | Path,
     *,
@@ -93,12 +100,13 @@ def download_tutorial_csvs(
             downloaded[filename] = dest
             continue
 
+        _validate_download_url(url)
         fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{filename}.")
         os.close(fd)
         tmp_path = Path(tmp_name)
         try:
             with (
-                urllib.request.urlopen(url, timeout=timeout_seconds) as response,
+                urllib.request.urlopen(url, timeout=timeout_seconds) as response,  # noqa: S310
                 tmp_path.open("wb") as handle,
             ):
                 while chunk := response.read(65536):

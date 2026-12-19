@@ -18,6 +18,7 @@ API_HOST ?= 0.0.0.0
 API_PORT ?= 8000
 
 .PHONY: help install lint format-check typecheck boundaries test test-e2e gitflow-check check \
+	security-ml-scan drift-check \
 	feature-ingest feature-ingest-all \
 	train train-credit train-fraud-batch train-churn train-fraud-online \
 	infer-batch infer-api \
@@ -33,6 +34,8 @@ help:
 	@echo "  test                Run full pytest suite"
 	@echo "  test-e2e            Run end-to-end and operational stack tests"
 	@echo "  gitflow-check       Validate current branch against Conventional Branches 1.0.0"
+	@echo "  security-ml-scan    Scan synthetic trained ONNX/joblib artifacts with ModelScan + Fickling"
+	@echo "  drift-check         Verify Pandera + Evidently AI drift gates on nominal/shifted batches"
 	@echo "  check               Run lint, typecheck, boundaries, test, and gitflow-check"
 	@echo "  feature-ingest      Ingest features for FEATURE_STORE_TYPE/FEATURE_DOMAIN"
 	@echo "  feature-ingest-all  Ingest features for all registered (store_type, domain) pairs"
@@ -53,7 +56,7 @@ help:
 	@echo "  down                Stop all Compose services"
 
 install:
-	$(UV) sync --locked --extra feature --extra train --extra serve --extra dev
+	$(UV) sync --locked --extra feature --extra train --extra serve --extra dev --extra security
 	$(UV) run pre-commit install
 
 lint:
@@ -76,6 +79,12 @@ test-e2e:
 
 gitflow-check:
 	$(UV) run fti-gitflow validate-branch --branch "$$(git symbolic-ref --short HEAD)"
+
+security-ml-scan:
+	$(UV) run python -m fti_pipelines.training.artifact_security --smoke-train --require-scanners
+
+drift-check:
+	$(UV) run python -m fti_pipelines.shared.core.drift --require-evidently
 
 check: lint typecheck boundaries test gitflow-check
 

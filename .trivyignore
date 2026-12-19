@@ -1,0 +1,9 @@
+# Trivy vulnerability and IaC misconfiguration ignore governance file.
+#
+# Governance rules:
+# - No blanket ignores.
+# - Each entry must list the exact CVE/AVD ID, an expiration date (exp:YYYY-MM-DD,
+#   reviewed quarterly), a concise justification, and a tracking GitHub issue.
+#
+# Example:
+# CVE-2026-00000 exp:2027-03-31 # Not reachable in API runtime; upstream fix pending (Refs #<issue>)
