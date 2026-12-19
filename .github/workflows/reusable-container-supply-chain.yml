@@ -97,17 +97,17 @@ jobs:
           cosign version
           tmp_dir=$(mktemp -d)
           trap 'rm -rf "$tmp_dir"' EXIT
+          cosign signing-config create --out "$tmp_dir/signing-config.json"
           COSIGN_PASSWORD="" cosign generate-key-pair --output-key-prefix "$tmp_dir/ephemeral"
           COSIGN_PASSWORD="" cosign sign-blob --yes \
             --key "$tmp_dir/ephemeral.key" \
-            --no-signing-config \
+            --signing-config "$tmp_dir/signing-config.json" \
             --bundle "$tmp_dir/sbom.sigstore.json" \
             fti-inference-api.sbom.cdx.json
           cosign verify-blob \
             --key "$tmp_dir/ephemeral.pub" \
             --bundle "$tmp_dir/sbom.sigstore.json" \
-            --rekor-threshold=0 \
-            --timestamp-threshold=0 \
+            --insecure-ignore-tlog \
             fti-inference-api.sbom.cdx.json
       - name: Generate SLSA Level 3 build provenance attestation (public repo)
         if: inputs.is_public

@@ -464,7 +464,8 @@ def test_phase3_cosign_slsa_codeql_and_scorecard() -> None:
     supply_text = supply_path.read_text(encoding="utf-8")
     assert "cosign sign-blob" in supply_text
     assert "cosign verify-blob" in supply_text
-    assert "--no-signing-config" in supply_text
+    assert "cosign signing-config create" in supply_text
+    assert "--insecure-ignore-tlog" in supply_text
     assert '"$tmp_dir/sbom.sigstore.json"' in supply_text
 
     scorecard_data = _load_yaml(GITHUB_DIR / "workflows" / "scorecard.yml")
