@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 DEFAULT_ALLOWED_PICKLE_MODULES: tuple[str, ...] = (
-    "builtins",
     "collections",
     "copyreg",
     "datetime",
@@ -35,8 +34,11 @@ DEFAULT_ALLOWED_PICKLE_MODULES: tuple[str, ...] = (
 )
 
 _PICKLE_EXTENSIONS = frozenset({".joblib", ".pkl", ".pickle", ".pt", ".bin"})
+_MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024
+_MAX_COMPRESSION_LAYERS = 3
 _DANGEROUS_MODULES = frozenset(
     {
+        "builtins",
         "commands",
         "http",
         "nt",
@@ -54,12 +56,19 @@ _DANGEROUS_MODULES = frozenset(
 _DANGEROUS_CALL_NAMES = frozenset(
     {
         "__import__",
+        "breakpoint",
         "compile",
+        "delattr",
         "eval",
         "exec",
+        "getattr",
+        "globals",
+        "locals",
         "open",
         "popen",
+        "setattr",
         "system",
+        "vars",
     }
 )
 _BLOCKING_SEVERITIES_STRICT = frozenset({"LOW", "MEDIUM", "HIGH", "CRITICAL"})
@@ -126,29 +135,62 @@ def _is_module_allowed(module_name: str, allowed_prefixes: tuple[str, ...]) -> b
     )
 
 
-def _decompress_if_needed(raw: bytes) -> tuple[bytes, bool]:
-    """Safely decompress common joblib wrappers without deserializing pickle data."""
+def _read_bounded_stream(stream: io.BufferedIOBase | Any, *, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"Decompressed artifact exceeds limit of {max_bytes} bytes.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _decompress_single_layer(raw: bytes, *, max_bytes: int) -> tuple[bytes, bool]:
     if raw.startswith((b"\x78\x01", b"\x78\x9c", b"\x78\xda")):
-        try:
-            return zlib.decompress(raw), True
-        except zlib.error:
-            return raw, False
+        decompressor = zlib.decompressobj()
+        data = decompressor.decompress(raw, max_length=max_bytes + 1)
+        if len(data) > max_bytes or decompressor.unconsumed_tail:
+            raise ValueError(f"Decompressed artifact exceeds limit of {max_bytes} bytes.")
+        flushed = decompressor.flush()
+        if len(data) + len(flushed) > max_bytes:
+            raise ValueError(f"Decompressed artifact exceeds limit of {max_bytes} bytes.")
+        return data + flushed, True
     if raw.startswith(b"\x1f\x8b"):
-        try:
-            return gzip.decompress(raw), True
-        except OSError:
-            return raw, False
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz_stream:
+            return _read_bounded_stream(gz_stream, max_bytes=max_bytes), True
     if raw.startswith(b"BZh"):
-        try:
-            return bz2.decompress(raw), True
-        except OSError:
-            return raw, False
+        with bz2.BZ2File(io.BytesIO(raw)) as bz_stream:
+            return _read_bounded_stream(bz_stream, max_bytes=max_bytes), True
     if raw.startswith(b"\xfd7zXZ\x00"):
-        try:
-            return lzma.decompress(raw), True
-        except lzma.LZMAError:
-            return raw, False
+        with lzma.LZMAFile(io.BytesIO(raw)) as xz_stream:
+            return _read_bounded_stream(xz_stream, max_bytes=max_bytes), True
     return raw, False
+
+
+def _decompress_if_needed(
+    raw: bytes,
+    *,
+    max_bytes: int = _MAX_DECOMPRESSED_BYTES,
+    max_layers: int = _MAX_COMPRESSION_LAYERS,
+) -> tuple[bytes, bool]:
+    """Safely peel up to `max_layers` compression wrappers with a bounded output size."""
+    current = raw
+    was_compressed = False
+    for _ in range(max_layers):
+        next_bytes, layer_compressed = _decompress_single_layer(current, max_bytes=max_bytes)
+        if not layer_compressed:
+            return current, was_compressed
+        current = next_bytes
+        was_compressed = True
+    if current.startswith(
+        (b"\x78\x01", b"\x78\x9c", b"\x78\xda", b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")
+    ):
+        raise ValueError(f"Artifact exceeds maximum compression nesting ({max_layers} layers).")
+    return current, was_compressed
 
 
 def _blocking_severities(config: ArtifactSecurityConfig) -> frozenset[str]:
@@ -313,6 +355,36 @@ def _run_fickling_on_bytes(
     return findings, True
 
 
+def _is_disallowed_global(
+    mod_name: str, attr_name: str, config: ArtifactSecurityConfig
+) -> bool:
+    return (
+        mod_name in _DANGEROUS_MODULES
+        or attr_name in _DANGEROUS_CALL_NAMES
+        or not _is_module_allowed(mod_name, config.allowed_pickle_modules)
+    )
+
+
+def _probe_scanner(
+    module_name: str, scanner_label: Literal["modelscan", "fickling"]
+) -> tuple[bool, list[ArtifactSecurityFinding]]:
+    try:
+        __import__(module_name)
+    except ImportError:
+        return (
+            False,
+            [
+                ArtifactSecurityFinding(
+                    scanner=scanner_label,
+                    path="",
+                    severity="CRITICAL",
+                    detail=f"{scanner_label} is required but not installed.",
+                )
+            ],
+        )
+    return True, []
+
+
 def _run_pickletools_fallback(
     data: bytes,
     *,
@@ -331,11 +403,7 @@ def _run_pickletools_fallback(
                 parts = arg.split(" ", maxsplit=1)
                 mod_name = parts[0]
                 attr_name = parts[1] if len(parts) > 1 else ""
-                if (
-                    mod_name in _DANGEROUS_MODULES
-                    or attr_name in _DANGEROUS_CALL_NAMES
-                    or not _is_module_allowed(mod_name, config.allowed_pickle_modules)
-                ):
+                if _is_disallowed_global(mod_name, attr_name, config):
                     findings.append(
                         ArtifactSecurityFinding(
                             scanner="pickletools",
@@ -347,11 +415,7 @@ def _run_pickletools_fallback(
             elif opcode.name == "STACK_GLOBAL" and len(stack) >= 2:
                 attr_name = stack.pop()
                 mod_name = stack.pop()
-                if (
-                    mod_name in _DANGEROUS_MODULES
-                    or attr_name in _DANGEROUS_CALL_NAMES
-                    or not _is_module_allowed(mod_name, config.allowed_pickle_modules)
-                ):
+                if _is_disallowed_global(mod_name, attr_name, config):
                     findings.append(
                         ArtifactSecurityFinding(
                             scanner="pickletools",
@@ -405,32 +469,10 @@ def scan_model_artifacts(
     fickling_ran = False
     if not files:
         if cfg.require_scanners:
-            try:
-                import modelscan.modelscan as _ms  # noqa: F401
-
-                modelscan_ran = True
-            except ImportError:
-                findings.append(
-                    ArtifactSecurityFinding(
-                        scanner="modelscan",
-                        path="",
-                        severity="CRITICAL",
-                        detail="modelscan is required but not installed.",
-                    )
-                )
-            try:
-                import fickling.fickle as _fk
-
-                fickling_ran = True
-            except ImportError:
-                findings.append(
-                    ArtifactSecurityFinding(
-                        scanner="fickling",
-                        path="",
-                        severity="CRITICAL",
-                        detail="fickling is required but not installed.",
-                    )
-                )
+            modelscan_ran, ms_probe_findings = _probe_scanner("modelscan.modelscan", "modelscan")
+            fickling_ran, fk_probe_findings = _probe_scanner("fickling.fickle", "fickling")
+            findings.extend(ms_probe_findings)
+            findings.extend(fk_probe_findings)
         return ArtifactSecurityReport(
             passed=len(findings) == 0,
             scanned_files=(),
@@ -444,9 +486,22 @@ def scan_model_artifacts(
         display = str(file_path)
         is_pickle_like = file_path.suffix.lower() in _PICKLE_EXTENSIONS
         raw_bytes = file_path.read_bytes()
-        decompressed, was_compressed = (
-            _decompress_if_needed(raw_bytes) if is_pickle_like else (raw_bytes, False)
-        )
+        if is_pickle_like:
+            try:
+                decompressed, was_compressed = _decompress_if_needed(raw_bytes)
+            except (ValueError, OSError, zlib.error, lzma.LZMAError) as exc:
+                findings.append(
+                    ArtifactSecurityFinding(
+                        scanner="fickling",
+                        path=display,
+                        severity="HIGH",
+                        detail=f"unsafe or malformed compressed artifact: {exc}",
+                    )
+                )
+                has_pickle_file = True
+                continue
+        else:
+            decompressed, was_compressed = raw_bytes, False
 
         if was_compressed:
             with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp_file:
@@ -477,19 +532,8 @@ def scan_model_artifacts(
             fickling_ran = fickling_ran or fk_ok
 
     if not has_pickle_file and cfg.require_scanners:
-        try:
-            import fickling.fickle as _fk  # noqa: F401
-
-            fickling_ran = True
-        except ImportError:
-            findings.append(
-                ArtifactSecurityFinding(
-                    scanner="fickling",
-                    path="",
-                    severity="CRITICAL",
-                    detail="fickling is required but not installed.",
-                )
-            )
+        fickling_ran, fk_probe_findings = _probe_scanner("fickling.fickle", "fickling")
+        findings.extend(fk_probe_findings)
 
     deduped = _dedupe_findings(findings)
     return ArtifactSecurityReport(

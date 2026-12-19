@@ -150,10 +150,10 @@ def _evaluate_with_evidently(
             float(drifted_count) / float(len(feature_columns)) if feature_columns else 0.0
         )
 
-    dataset_drift = drifted_share > config.max_drifted_share or (
-        len(feature_columns) > 0 and drifted_share >= config.max_drifted_share and drifted_count > 0
+    dataset_drift = (
+        drifted_count > 0
         if config.max_drifted_share == 0.0
-        else drifted_share > config.max_drifted_share
+        else drifted_share >= config.max_drifted_share
     )
     return DataDriftReport(
         feature_group=feature_group,

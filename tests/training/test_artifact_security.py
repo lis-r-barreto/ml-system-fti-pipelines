@@ -250,3 +250,53 @@ def test_artifact_security_cli_smoke_train_passes_with_real_scanners(
     assert payload["modelscan_executed"] is True
     assert payload["fickling_executed"] is True
     assert len(payload["scanned_files"]) >= 3
+
+
+def test_fickling_rejects_builtins_getattr_and_nested_compression(tmp_path: Path) -> None:
+    import zlib
+
+    class _BuiltinGadget:
+        def __reduce__(self) -> tuple[object, tuple[object, str]]:
+            return (getattr, ("x", "__class__"))
+
+    gadget_path = tmp_path / "gadget.pkl"
+    gadget_path.write_bytes(pickle.dumps(_BuiltinGadget()))
+    gadget_report = scan_model_artifacts(
+        [gadget_path], config=ArtifactSecurityConfig(require_scanners=True)
+    )
+    assert gadget_report.passed is False
+    assert any(f.scanner == "fickling" for f in gadget_report.findings)
+
+    # Double-compressed malicious payload is still peeled and caught.
+    double_zlib = zlib.compress(zlib.compress(pickle.dumps(_MaliciousPayload())))
+    double_path = tmp_path / "double.joblib"
+    double_path.write_bytes(double_zlib)
+    double_report = scan_model_artifacts(
+        [double_path], config=ArtifactSecurityConfig(require_scanners=True)
+    )
+    assert double_report.passed is False
+
+    # 4 compression layers exceed the nesting limit and fail closed.
+    payload = pickle.dumps(_MaliciousPayload())
+    for _ in range(4):
+        payload = zlib.compress(payload)
+    nested_path = tmp_path / "nested.joblib"
+    nested_path.write_bytes(payload)
+    nested_report = scan_model_artifacts(
+        [nested_path], config=ArtifactSecurityConfig(require_scanners=True)
+    )
+    assert nested_report.passed is False
+    assert any("nesting" in f.detail for f in nested_report.findings)
+
+
+def test_pickletools_fallback_catches_malicious_payload(tmp_path: Path) -> None:
+    from fti_pipelines.training.artifact_security import _run_pickletools_fallback
+
+    evil_bytes = pickle.dumps(_MaliciousPayload())
+    findings = _run_pickletools_fallback(
+        evil_bytes,
+        display_path=str(tmp_path / "evil.pkl"),
+        config=ArtifactSecurityConfig(),
+    )
+    assert len(findings) >= 1
+    assert all(f.scanner == "pickletools" for f in findings)

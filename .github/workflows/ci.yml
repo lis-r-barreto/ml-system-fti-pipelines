@@ -180,7 +180,7 @@ jobs:
             "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86"
           echo "c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74  /tmp/opengrep" | sha256sum -c -
           chmod +x /tmp/opengrep
-          /tmp/opengrep scan --config .opengrep/rules.yml --error src feature_repo docker
+          /tmp/opengrep scan --config .opengrep/rules.yml --error src dags feature_repo docker
 
   governance-and-quality:
     name: Governance, Lint, Typecheck, Boundaries & Tests

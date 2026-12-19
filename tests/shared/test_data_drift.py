@@ -120,3 +120,35 @@ def test_drift_cli_verifies_nominal_and_drifted_batches(
     for group_summary in payload["feature_groups"].values():
         assert group_summary["nominal_passed"] is True
         assert group_summary["drift_detected_on_shifted"] is True
+
+
+def test_statistical_fallback_drift_detection() -> None:
+    from fti_pipelines.shared.core.drift import _evaluate_with_fallback
+
+    cols = ("age_years", "income_annual", "home_ownership")
+    ref = _make_customer_profiles(seed=30, n_rows=100).loc[:, list(cols)]
+    cur_ok = _make_customer_profiles(seed=31, n_rows=100).loc[:, list(cols)]
+    cur_bad = _make_customer_profiles(
+        seed=32, n_rows=100, income_mean=300_000.0, home_choices=("RENT",)
+    ).loc[:, list(cols)]
+    cur_bad["age_years"] = cur_bad["age_years"] + 30
+
+    ok_report = _evaluate_with_fallback(
+        ref,
+        cur_ok,
+        feature_group="customer_profiles",
+        feature_columns=cols,
+        config=DriftGateConfig(max_drifted_share=0.5),
+    )
+    assert ok_report.passed is True
+    assert ok_report.backend == "statistical_fallback"
+
+    bad_report = _evaluate_with_fallback(
+        ref,
+        cur_bad,
+        feature_group="customer_profiles",
+        feature_columns=cols,
+        config=DriftGateConfig(max_drifted_share=0.5),
+    )
+    assert bad_report.passed is False
+    assert bad_report.dataset_drift_detected is True
