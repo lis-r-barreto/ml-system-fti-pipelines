@@ -1,0 +1,11 @@
+# Protect CI/CD workflows, security policy/rules, dependencies, and container definitions
+/.github/ @lis-r-barreto
+/SECURITY.md @lis-r-barreto
+/pyproject.toml @lis-r-barreto
+/uv.lock @lis-r-barreto
+/docker/ @lis-r-barreto
+/.opengrep/ @lis-r-barreto
+/.zap/ @lis-r-barreto
+/.osv-scanner.toml @lis-r-barreto
+/.trivyignore @lis-r-barreto
+/.pre-commit-config.yaml @lis-r-barreto

@@ -1,0 +1,48 @@
+name: Reusable - FTI Module Tests
+
+on:
+  workflow_call:
+    inputs:
+      module_name:
+        description: FTI module name (feature, training, inference)
+        required: true
+        type: string
+      uv_extras:
+        description: Extra dependency flags for uv sync
+        required: true
+        type: string
+      test_path:
+        description: Pytest target path for the module
+        required: true
+        type: string
+      is_public:
+        description: Whether the repository is public (enables public-tier Harden-Runner)
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  verify-module:
+    name: Verify ${{ inputs.module_name }} Module
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner (audit egress)
+        if: inputs.is_public
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: ${{ inputs.uv_extras }}
+      - name: Run module pytest suite
+        env:
+          TEST_PATH: ${{ inputs.test_path }}
+        run: uv run pytest -q "$TEST_PATH"
