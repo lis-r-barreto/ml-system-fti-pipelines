@@ -76,9 +76,11 @@ def test_docker_compose_validates_all_profiles_single_mlflow_and_internal_resour
     assert mlflow_services == ["mlflow"], f"Expected single mlflow service, got {mlflow_services}"
     mlflow_svc = services["mlflow"]
     assert {"training", "inference", "jupyter"}.issubset(set(mlflow_svc.get("profiles", [])))
-    mlflow_cmd = " ".join(mlflow_svc.get("command", [])) if isinstance(
-        mlflow_svc.get("command"), list
-    ) else str(mlflow_svc.get("command", ""))
+    mlflow_cmd = (
+        " ".join(mlflow_svc.get("command", []))
+        if isinstance(mlflow_svc.get("command"), list)
+        else str(mlflow_svc.get("command", ""))
+    )
     assert "--serve-artifacts" in mlflow_cmd
 
     # Every build context is repo-root with an existing Dockerfile
@@ -113,12 +115,28 @@ def test_docker_compose_validates_all_profiles_single_mlflow_and_internal_resour
             f"{svc_name} must mount feast-data read-only (:ro), got {feast_mounts}"
         )
 
-    # Alignment with Prometheus and Grafana configs
+    # Alignment with Prometheus and Grafana configs & localhost port bindings
+    for svc_name, svc in services.items():
+        for port in svc.get("ports", []):
+            assert str(port).startswith("127.0.0.1:"), (
+                f"{svc_name}: port {port!r} must bind to 127.0.0.1 for local dev safety"
+            )
     assert any(str(p).endswith(":8000") for p in services["api"].get("ports", []))
     assert any(str(p).endswith(":9090") for p in services["prometheus"].get("ports", []))
     grafana_mounts = [str(m) for m in services["grafana"].get("volumes", [])]
     assert "./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro" in grafana_mounts
     assert "./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro" in grafana_mounts
+
+    # Distinct host-side domain/store env vars prevent multi-profile collisions
+    ingest_env = services["feature-ingest"]["environment"]
+    trainer_env = services["trainer"]["environment"]
+    batch_env = services["batch-scorer"]["environment"]
+    assert "FEATURE_INGEST_STORE_TYPE" in ingest_env["FEATURE_STORE_TYPE"]
+    assert "FEATURE_INGEST_DOMAIN" in ingest_env["FEATURE_DOMAIN"]
+    assert "TRAIN_STORE_TYPE" in trainer_env["FEATURE_STORE_TYPE"]
+    assert "TRAIN_DOMAIN" in trainer_env["FEATURE_DOMAIN"]
+    assert "BATCH_INFER_STORE_TYPE" in batch_env["FEATURE_STORE_TYPE"]
+    assert "BATCH_INFER_DOMAIN" in batch_env["FEATURE_DOMAIN"]
 
     if shutil.which("docker"):
         for profile in sorted(EXPECTED_PROFILES):
@@ -187,16 +205,34 @@ def test_makefile_defines_unified_fti_and_quality_targets_with_valid_syntax() ->
     missing = [target for target in expected_targets if target not in declared]
     assert not missing, f"Missing Makefile targets: {missing}"
 
+    assert "MLFLOW_TRACKING_URI ?=" in text
+    assert "--mlflow-tracking-uri $(MLFLOW_TRACKING_URI)" in text
+
     if shutil.which("make"):
         for target in (
             "lint",
+            "format-check",
             "typecheck",
             "boundaries",
             "test",
+            "test-e2e",
             "feature-ingest",
+            "feature-ingest-all",
             "train",
+            "train-credit",
+            "train-fraud-batch",
+            "train-churn",
+            "train-fraud-online",
             "infer-batch",
+            "infer-api",
             "compose-config",
+            "up-feature",
+            "up-training",
+            "up-inference",
+            "up-monitoring",
+            "up-jupyter",
+            "up-all",
+            "down",
         ):
             result = subprocess.run(
                 ["make", "-n", target],
@@ -297,8 +333,6 @@ def test_dvc_pipeline_and_params_are_consistent_and_reference_real_paths() -> No
 def test_docker_compose_profile_has_at_least_one_service(profile: str) -> None:
     compose = _load_yaml(COMPOSE_PATH)
     matching = [
-        name
-        for name, svc in compose["services"].items()
-        if profile in svc.get("profiles", [])
+        name for name, svc in compose["services"].items() if profile in svc.get("profiles", [])
     ]
     assert matching, f"Profile {profile!r} has no services"

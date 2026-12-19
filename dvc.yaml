@@ -1,3 +1,5 @@
+# NOTE: train_* and infer_* share the SQLite MLflow backend (mlflow.tracking_uri);
+# run `dvc repro -j 1` so concurrent stages do not race SQLite writes.
 stages:
   feature_ingest:
     cmd: >-
@@ -13,7 +15,8 @@ stages:
       --seed ${feature_ingest.seed}
       --incremental-batches ${feature_ingest.incremental_batches}
     deps:
-      - src/fti_pipelines/feature/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/feature
       - feature_repo/feature_store.yaml
       - feature_repo/feature_views.py
     params:
@@ -46,7 +49,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/training/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/training
       - configs/credit_risk.yaml
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
@@ -75,7 +79,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/training/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/training
       - configs/fraud_batch.yaml
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
@@ -103,7 +108,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/training/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/training
       - configs/churn_batch.yaml
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
@@ -131,7 +137,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/training/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/training
       - configs/fraud_online.yaml
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
@@ -162,8 +169,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/inference/batch/pipeline.py
-      - src/fti_pipelines/inference/batch/credit_risk_scorer.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/inference
       - configs/credit_risk.yaml
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
@@ -200,7 +207,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/inference/batch/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/inference
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
       - feature_repo/data/registry.db
@@ -234,7 +242,8 @@ stages:
       --mlflow-experiment ${mlflow.experiment_name}
       --mlflow-environment ${mlflow.environment}
     deps:
-      - src/fti_pipelines/inference/batch/pipeline.py
+      - src/fti_pipelines/shared
+      - src/fti_pipelines/inference
       - feature_repo/data/customer_profiles.parquet
       - feature_repo/data/card_window_aggs.parquet
       - feature_repo/data/registry.db

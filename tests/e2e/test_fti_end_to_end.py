@@ -134,7 +134,8 @@ def test_e2e_fti_lifecycle_in_memory_seams_batch_and_realtime(tmp_path: Path) ->
         )
         assert summary["ai_system_class"] == "batch"
         assert summary["model_name"] == model_name
-        assert int(summary["rows_scored"]) > 0  # type: ignore[arg-type]
+        rows_scored = summary["rows_scored"]
+        assert isinstance(rows_scored, int) and rows_scored > 0
         latest_parquet = Path(str(summary["latest_predictions_path"]))
         assert latest_parquet.is_file()
         assert (out_dir / summary_file).is_file()

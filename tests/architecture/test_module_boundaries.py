@@ -105,9 +105,7 @@ def test_modular_monolith_codebase_has_zero_boundary_violations() -> None:
         ("fti_pipelines.shared.contracts", "from fti_pipelines.inference.api import app"),
     ],
 )
-def test_boundary_checker_flags_illegal_cross_module_imports(
-    module_name: str, source: str
-) -> None:
+def test_boundary_checker_flags_illegal_cross_module_imports(module_name: str, source: str) -> None:
     violations = find_boundary_violations(source, module_name=module_name)
     assert len(violations) >= 1
 

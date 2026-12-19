@@ -11,6 +11,7 @@ FEATURE_STORE_TYPE ?= batch
 FEATURE_DOMAIN ?= credit
 MODEL_ARTIFACT_DIR ?= artifacts/models
 MODEL_RESOLUTION_MODE ?= champion_or_latest
+MLFLOW_TRACKING_URI ?= sqlite:///artifacts/mlflow/mlflow.db
 MLFLOW_EXPERIMENT_NAME ?= fti_pipelines
 MLFLOW_ENVIRONMENT ?= local
 API_HOST ?= 0.0.0.0
@@ -100,33 +101,38 @@ train:
 		--artifact-dir $(MODEL_ARTIFACT_DIR) \
 		--store-type $(FEATURE_STORE_TYPE) \
 		--domain $(FEATURE_DOMAIN) \
+		--mlflow-tracking-uri $(MLFLOW_TRACKING_URI) \
 		--mlflow-experiment $(MLFLOW_EXPERIMENT_NAME) \
 		--mlflow-environment $(MLFLOW_ENVIRONMENT)
 
 train-credit:
-	$(UV) run python -m fti_pipelines.training.pipeline --config configs/credit_risk.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR)
+	$(UV) run python -m fti_pipelines.training.pipeline --config configs/credit_risk.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR) --mlflow-tracking-uri $(MLFLOW_TRACKING_URI) --mlflow-experiment $(MLFLOW_EXPERIMENT_NAME) --mlflow-environment $(MLFLOW_ENVIRONMENT)
 
 train-fraud-batch:
-	$(UV) run python -m fti_pipelines.training.pipeline --config configs/fraud_batch.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR)
+	$(UV) run python -m fti_pipelines.training.pipeline --config configs/fraud_batch.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR) --mlflow-tracking-uri $(MLFLOW_TRACKING_URI) --mlflow-experiment $(MLFLOW_EXPERIMENT_NAME) --mlflow-environment $(MLFLOW_ENVIRONMENT)
 
 train-churn:
-	$(UV) run python -m fti_pipelines.training.pipeline --config configs/churn_batch.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR)
+	$(UV) run python -m fti_pipelines.training.pipeline --config configs/churn_batch.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR) --mlflow-tracking-uri $(MLFLOW_TRACKING_URI) --mlflow-experiment $(MLFLOW_EXPERIMENT_NAME) --mlflow-environment $(MLFLOW_ENVIRONMENT)
 
 train-fraud-online:
-	$(UV) run python -m fti_pipelines.training.pipeline --config configs/fraud_online.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR)
+	$(UV) run python -m fti_pipelines.training.pipeline --config configs/fraud_online.yaml --repo-path $(FEAST_REPO_PATH) --data-dir $(FEAST_DATA_DIR) --artifact-dir $(MODEL_ARTIFACT_DIR) --mlflow-tracking-uri $(MLFLOW_TRACKING_URI) --mlflow-experiment $(MLFLOW_EXPERIMENT_NAME) --mlflow-environment $(MLFLOW_ENVIRONMENT)
 
 infer-batch:
 	$(UV) run python -m fti_pipelines.inference.batch.pipeline \
 		--store-type $(FEATURE_STORE_TYPE) \
 		--domain $(FEATURE_DOMAIN) \
-		--config configs/credit_risk.yaml \
+		$(if $(filter credit,$(FEATURE_DOMAIN)),--config configs/credit_risk.yaml) \
 		--repo-path $(FEAST_REPO_PATH) \
 		--data-dir $(FEAST_DATA_DIR) \
 		--model-resolution $(MODEL_RESOLUTION_MODE) \
+		--mlflow-tracking-uri $(MLFLOW_TRACKING_URI) \
 		--mlflow-experiment $(MLFLOW_EXPERIMENT_NAME) \
 		--mlflow-environment $(MLFLOW_ENVIRONMENT)
 
 infer-api:
+	MLFLOW_TRACKING_URI=$(MLFLOW_TRACKING_URI) \
+	MLFLOW_EXPERIMENT_NAME=$(MLFLOW_EXPERIMENT_NAME) \
+	MLFLOW_ENVIRONMENT=$(MLFLOW_ENVIRONMENT) \
 	$(UV) run uvicorn --factory fti_pipelines.inference.api.app:get_app --host $(API_HOST) --port $(API_PORT)
 
 compose-config:
