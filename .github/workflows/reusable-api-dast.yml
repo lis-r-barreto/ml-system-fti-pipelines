@@ -1,0 +1,72 @@
+name: Reusable - API DAST Baseline (OWASP ZAP)
+
+on:
+  workflow_call:
+    inputs:
+      is_public:
+        description: Whether the repository is public (enables public-tier Harden-Runner)
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  api-dast:
+    name: API DAST Baseline (OWASP ZAP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner (audit egress)
+        if: inputs.is_public
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and start ephemeral FastAPI inference container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f docker/Dockerfile.api -t fti-inference-api:dast .
+          docker volume create fti-dast-feast >/dev/null
+          docker run --rm -v fti-dast-feast:/app/feature_repo/data \
+            fti-inference-api:dast \
+            python -c "from fti_pipelines.shared.adapters import FeastFeatureStore; FeastFeatureStore(repo_path='/app/feature_repo', data_dir='/app/feature_repo/data', apply_on_init=True, read_only=False)"
+          docker run -d --name fti-api-dast -p 127.0.0.1:8000:8000 \
+            -v fti-dast-feast:/app/feature_repo/data:ro \
+            -e PRELOAD_MODELS=false \
+            fti-inference-api:dast
+          ready="false"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null && \
+               curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null; then
+              ready="true"
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "true" ]; then
+            echo "FastAPI container failed readiness check." >&2
+            docker logs fti-api-dast >&2 || true
+            exit 1
+          fi
+          chmod a+rwX "$GITHUB_WORKSPACE"
+      - name: Run OWASP ZAP OpenAPI scan
+        uses: zaproxy/action-api-scan@5158fe4d9d8fcc75ea204db81317cce7f9e5453d # v0.10.0
+        with:
+          target: http://127.0.0.1:8000/openapi.json
+          format: openapi
+          rules_file_name: .zap/rules.tsv
+          allow_issue_writing: false
+          fail_action: true
+          cmd_options: "-m 5"
+      - name: Tear down ephemeral FastAPI container
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f fti-api-dast || true
+          docker volume rm -f fti-dast-feast || true

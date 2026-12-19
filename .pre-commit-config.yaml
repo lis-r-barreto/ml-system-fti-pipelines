@@ -78,6 +78,8 @@ repos:
           fi;
           "$act_bin" push -W .github/workflows/ci.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest --list >/dev/null &&
           "$act_bin" push -W .github/workflows/pr-promotion.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest --list >/dev/null &&
+          "$act_bin" push -W .github/workflows/codeql.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest --list >/dev/null &&
+          "$act_bin" push -W .github/workflows/scorecard.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest --list >/dev/null &&
           "$act_bin" push -W .github/workflows/ci.yml -j governance-and-quality -P ubuntu-latest=catthehacker/ubuntu:act-latest --dryrun'
         language: system
         always_run: true
