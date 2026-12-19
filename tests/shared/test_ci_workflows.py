@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -264,3 +265,70 @@ def test_pr_automation_jobs_support_custom_token_with_fallback() -> None:
         if step.get("name") == "Idempotently open or update main -> develop back-merge PR"
     )
     assert main_to_develop_step["with"]["github-token"] == expected_token
+
+
+def test_phase2_security_gates_configs_and_blocking_invariants() -> None:
+    # Ruff security rules (S) enabled in pyproject.toml.
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "S" in pyproject["tool"]["ruff"]["lint"]["select"]
+
+    # Security triage/rules configuration files exist and parse cleanly.
+    osv_cfg_path = REPO_ROOT / ".osv-scanner.toml"
+    assert osv_cfg_path.is_file()
+    osv_cfg = tomllib.loads(osv_cfg_path.read_text(encoding="utf-8"))
+    assert isinstance(osv_cfg, dict)
+
+    assert (REPO_ROOT / ".trivyignore").is_file()
+
+    opengrep_path = REPO_ROOT / ".opengrep" / "rules.yml"
+    assert opengrep_path.is_file()
+    opengrep_data = _load_yaml(opengrep_path)
+    assert isinstance(opengrep_data.get("rules"), list) and len(opengrep_data["rules"]) >= 5
+
+    zap_rules_path = REPO_ROOT / ".zap" / "rules.tsv"
+    assert zap_rules_path.is_file()
+    zap_lines = [
+        line.strip()
+        for line in zap_rules_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert len(zap_lines) >= 5
+    for line in zap_lines:
+        parts = line.split("\t")
+        assert len(parts) == 3
+        assert parts[1] in {"IGNORE", "INFO", "WARN", "FAIL"}
+
+    # CI Phase 2 jobs, blocking OSV-Scanner, ZAP teardown, and open-develop-pr gating.
+    ci_data = _load_yaml(GITHUB_DIR / "workflows" / "ci.yml")
+    jobs = ci_data["jobs"]
+
+    dep_step = next(
+        step for step in jobs["dependency-scan"]["steps"] if "osv-scanner" in str(step.get("uses"))
+    )
+    assert dep_step.get("continue-on-error") is not True
+    assert "--config=.osv-scanner.toml" in dep_step["with"]["scan-args"]
+
+    expected_phase2_jobs = {
+        "sast-opengrep",
+        "ml-security-and-drift",
+        "container-and-iac-security",
+        "api-dast",
+    }
+    assert expected_phase2_jobs.issubset(jobs.keys())
+
+    dast_steps = jobs["api-dast"]["steps"]
+    zap_step = next(
+        step for step in dast_steps if "zaproxy/action-api-scan" in str(step.get("uses"))
+    )
+    assert zap_step["with"]["allow_issue_writing"] is False
+    assert zap_step["with"]["fail_action"] is True
+    assert zap_step["with"]["rules_file_name"] == ".zap/rules.tsv"
+    teardown_step = next(
+        step for step in dast_steps if "docker rm -f" in str(step.get("run", ""))
+    )
+    assert teardown_step.get("if") == "always()"
+
+    open_pr_job = jobs["open-develop-pr"]
+    assert expected_phase2_jobs.union(
+        {"governance-and-quality", "secret-scan", "dependency-scan", "workflow-audit"}
+    ).issubset(set(open_pr_job["needs"]))

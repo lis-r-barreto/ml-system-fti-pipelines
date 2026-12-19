@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -23,10 +24,25 @@ from fti_pipelines.shared.governance.gitflow import (
 )
 
 
+def _resolve_git_bin() -> str:
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        raise RuntimeError("git executable not found on PATH.")
+    return git_bin
+
+
+def _validate_git_ref(ref: str, *, label: str) -> str:
+    if not ref or ref.startswith("-"):
+        raise ValueError(f"Invalid git {label}: {ref!r}")
+    return ref
+
+
 def _read_git_commits(commit_range: str) -> list[str]:
     """Read raw commit messages for a git revision range using ASCII RS delimiters."""
-    proc = subprocess.run(
-        ["git", "log", commit_range, "--format=%B%x1e"],
+    safe_range = _validate_git_ref(commit_range, label="commit range")
+    git_bin = _resolve_git_bin()
+    proc = subprocess.run(  # noqa: S603
+        [git_bin, "log", safe_range, "--format=%B%x1e"],
         check=True,
         capture_output=True,
         text=True,
@@ -159,8 +175,10 @@ def _run_resolve_release_tag(args: argparse.Namespace) -> int:
         if args.message is not None:
             raw_message = str(args.message)
         else:
-            proc = subprocess.run(
-                ["git", "log", "-1", "--format=%B", str(args.commit_ref)],
+            safe_ref = _validate_git_ref(str(args.commit_ref), label="commit ref")
+            git_bin = _resolve_git_bin()
+            proc = subprocess.run(  # noqa: S603
+                [git_bin, "log", "-1", "--format=%B", safe_ref],
                 check=True,
                 capture_output=True,
                 text=True,

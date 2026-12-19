@@ -38,6 +38,7 @@ jobs:
       feature: ${{ steps.filter.outputs.feature }}
       training: ${{ steps.filter.outputs.training }}
       inference: ${{ steps.filter.outputs.inference }}
+      containers: ${{ steps.filter.outputs.containers }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +69,15 @@ jobs:
               - 'src/fti_pipelines/inference/**'
               - 'monitoring/**'
               - 'tests/inference/**'
+            containers:
+              - 'docker/**'
+              - 'docker-compose.yml'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'src/**'
+              - '.trivyignore'
+              - '.zap/**'
+              - '.github/workflows/ci.yml'
             workflows:
               - '.github/**'
 
@@ -147,11 +157,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run OSV-Scanner on uv.lock (audit mode)
+      - name: Run OSV-Scanner on uv.lock (blocking)
         uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
-        continue-on-error: true
         with:
-          scan-args: "--lockfile=uv.lock"
+          scan-args: "--config=.osv-scanner.toml --lockfile=uv.lock"
+
+  sast-opengrep:
+    name: SAST (Opengrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and run Opengrep
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/opengrep \
+            "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86"
+          echo "c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74  /tmp/opengrep" | sha256sum -c -
+          chmod +x /tmp/opengrep
+          /tmp/opengrep scan --config .opengrep/rules.yml --error src feature_repo docker
 
   governance-and-quality:
     name: Governance, Lint, Typecheck, Boundaries & Tests
@@ -195,19 +224,185 @@ jobs:
             echo "### FTI Quality Gate Summary"
             echo "| Check | Status |"
             echo "| --- | --- |"
-            echo "| Ruff + Mypy (strict) + Import-Linter + Pytest | \`${JOB_STATUS}\` |"
+            echo "| Ruff (incl. S) + Mypy (strict) + Import-Linter + Pytest | \`${JOB_STATUS}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  ml-security-and-drift:
+    name: ML Security & Data Drift (ModelScan, Fickling, Pandera, Evidently)
+    needs: detect-changes
+    if: >-
+      needs.detect-changes.outputs.feature == 'true' ||
+      needs.detect-changes.outputs.training == 'true' ||
+      needs.detect-changes.outputs.shared == 'true' ||
+      needs.detect-changes.outputs.workflows == 'true' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra feature --extra train --extra security --extra dev"
+      - name: Run Pandera + Evidently AI drift gate verification
+        run: uv run python -m fti_pipelines.shared.core.drift --require-evidently
+      - name: Run ModelScan + Fickling artifact security gate (smoke train)
+        run: uv run python -m fti_pipelines.training.artifact_security --smoke-train --require-scanners
+      - name: Publish ML Security Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### ML Security & Drift Summary"
+            echo "| Check | Status |"
+            echo "| --- | --- |"
+            echo "| Pandera + Evidently AI Drift & ModelScan + Fickling | \`${JOB_STATUS}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  container-and-iac-security:
+    name: Container, IaC & SBOM Security (Trivy, Syft, Grype)
+    needs: detect-changes
+    if: >-
+      needs.detect-changes.outputs.containers == 'true' ||
+      needs.detect-changes.outputs.workflows == 'true' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy IaC/config scan (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: table
+      - name: Trivy base image scan (warning)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: python:3.12-slim
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          format: table
+      - name: Build inference API image
+        run: docker build -f docker/Dockerfile.api -t fti-inference-api:ci .
+      - name: Trivy application image scan (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: fti-inference-api:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: table
+      - name: Generate CycloneDX SBOM with Syft
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: fti-inference-api:ci
+          format: cyclonedx-json
+          output-file: fti-inference-api.sbom.cdx.json
+      - name: Secondary CVE scan on SBOM with Grype
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: fti-inference-api.sbom.cdx.json
+          only-fixed: true
+          severity-cutoff: high
+          fail-build: true
+          output-format: table
+
+  api-dast:
+    name: API DAST Baseline (OWASP ZAP)
+    needs: [detect-changes, governance-and-quality]
+    if: >-
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      needs.governance-and-quality.result == 'success' &&
+      (needs.detect-changes.outputs.inference == 'true' ||
+      needs.detect-changes.outputs.shared == 'true' ||
+      needs.detect-changes.outputs.containers == 'true' ||
+      needs.detect-changes.outputs.workflows == 'true' ||
+      github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and start ephemeral FastAPI inference container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f docker/Dockerfile.api -t fti-inference-api:dast .
+          docker run -d --name fti-api-dast -p 127.0.0.1:8000:8000 \
+            -e PRELOAD_MODELS=false \
+            fti-inference-api:dast
+          ready="false"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null && \
+               curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null; then
+              ready="true"
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "true" ]; then
+            echo "FastAPI container failed readiness check." >&2
+            docker logs fti-api-dast >&2 || true
+            exit 1
+          fi
+          chmod a+rwX "$GITHUB_WORKSPACE"
+      - name: Run OWASP ZAP OpenAPI scan
+        uses: zaproxy/action-api-scan@5158fe4d9d8fcc75ea204db81317cce7f9e5453d # v0.10.0
+        with:
+          target: http://127.0.0.1:8000/openapi.json
+          format: openapi
+          rules_file_name: .zap/rules.tsv
+          allow_issue_writing: false
+          fail_action: true
+          cmd_options: "-m 5"
+      - name: Tear down ephemeral FastAPI container
+        if: always()
+        shell: bash
+        run: docker rm -f fti-api-dast || true
 
   open-develop-pr:
     name: "Open PR: feature/* -> develop (manual merge)"
-    needs: [governance-and-quality, secret-scan, workflow-audit]
+    needs:
+      - governance-and-quality
+      - secret-scan
+      - dependency-scan
+      - sast-opengrep
+      - workflow-audit
+      - ml-security-and-drift
+      - container-and-iac-security
+      - api-dast
     if: >-
       always() &&
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/heads/feature/') &&
       needs.governance-and-quality.result == 'success' &&
       needs.secret-scan.result == 'success' &&
-      (needs.workflow-audit.result == 'success' || needs.workflow-audit.result == 'skipped')
+      needs.dependency-scan.result == 'success' &&
+      needs.sast-opengrep.result == 'success' &&
+      (needs.workflow-audit.result == 'success' || needs.workflow-audit.result == 'skipped') &&
+      (needs.ml-security-and-drift.result == 'success' || needs.ml-security-and-drift.result == 'skipped') &&
+      (needs.container-and-iac-security.result == 'success' || needs.container-and-iac-security.result == 'skipped') &&
+      (needs.api-dast.result == 'success' || needs.api-dast.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

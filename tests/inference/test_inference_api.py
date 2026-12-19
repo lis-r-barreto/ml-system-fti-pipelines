@@ -66,6 +66,9 @@ def test_health_ready_models_and_reload_routes(tmp_path: Path) -> None:
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
         assert health.json()["ai_system_class"] == "real-time"
+        assert health.headers.get("x-content-type-options") == "nosniff"
+        assert health.headers.get("x-frame-options") == "DENY"
+        assert health.headers.get("cache-control") == "no-store"
 
         ready = client.get("/ready")
         assert ready.status_code == 200

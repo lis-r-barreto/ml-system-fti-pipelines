@@ -299,6 +299,9 @@ def create_app(
         status_code = "500"
         try:
             response = await call_next(request)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Cache-Control", "no-store")
             status_code = str(response.status_code)
             return response
         finally:
@@ -399,7 +402,8 @@ def create_app(
                     payload.entities,
                     feature_overrides=payload.feature_overrides,
                 )
-                assert spec is not None
+                if spec is None:
+                    raise RuntimeError(f"Domain specification missing for model '{model_name}'.")
                 entity_echo = [
                     {k: str(features_df.at[idx, k]) for k in spec.entity_keys if k in features_df}
                     for idx in range(len(features_df))
@@ -409,8 +413,9 @@ def create_app(
                     raise ValueError(
                         "feature_overrides is only supported with 'entities' lookup."
                     )
+                if payload.features is None:
+                    raise ValueError("Either 'entities' or 'features' must be provided.")
                 feature_source = "inline"
-                assert payload.features is not None
                 features_df = pd.DataFrame(payload.features)
                 entity_echo = [{"row_index": idx} for idx in range(len(features_df))]
         except (KeyError, ValueError) as exc:

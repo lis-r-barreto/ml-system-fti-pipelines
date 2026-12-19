@@ -165,7 +165,10 @@ class InMemoryModelRegistry:
         )
         if failure is not None:
             return failure
-        assert entry.previous is not None
+        if entry.previous is None:
+            raise RuntimeError(
+                "Invariant violated: previous model missing after compatibility check."
+            )
 
         demoted_champion = entry.champion
         new_champion = self._with_status(entry.previous, "champion")
