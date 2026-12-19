@@ -26,6 +26,7 @@ _TOP_LEVEL_KEYS = frozenset(
         "training",
         "validation_gate",
         "value_skew",
+        "inference",
     }
 )
 _TRAINING_KEYS = frozenset({"test_size", "random_state", "num_boost_round"})
