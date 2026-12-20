@@ -31,50 +31,8 @@ This repository resolves both failure modes by separating **code organization** 
 
 ## System Architecture
 
-```mermaid
-flowchart TB
-  subgraph SHARED["Shared Kernel — fti_pipelines.shared (Hexagonal Ports, Pandera, TabularPreprocessor, Governance)"]
-    direction LR
-    PORTS["FeatureStore &amp; ModelRegistry Ports<br/>Contracts + SHA-256 + AISystemClass"]
-  end
-
-  subgraph F["1. Feature Runtime — fti_pipelines.feature (--extra feature)"]
-    direction LR
-    SIM["Data Sources<br/>(Simulator &amp; CSV)"] --> AF["Airflow DAG Factory (:8080)<br/>(Batch &amp; 5m Micro-Batch)"] --> VAL["Causal Aggr. (t - 1)<br/>Pandera + SHA-256 + Drift"]
-  end
-
-  subgraph FS["Stateful Contract 1 — Feast Feature Store (UI :8889)"]
-    direction LR
-    OFF[("Offline Store<br/>Parquet")]
-    ON[("Online Store<br/>SQLite Low-Latency")]
-  end
-
-  subgraph T["2. Training Runtime — fti_pipelines.training (--extra train)"]
-    direction LR
-    READ["Feast Read-Only<br/>Point-in-Time Snapshot"] --> TRAIN["TabularPreprocessor<br/>+ LightGBM / ONNX"] --> GATES["Automated Gates<br/>Quality, Parity, Fairness, Security"]
-  end
-
-  subgraph MR["Stateful Contract 2 — MLflow 3 Model Registry (:5000)"]
-    REG[("LoggedModels, @mlflow.trace &amp; Aliases<br/>@challenger → @champion / @previous<br/>model.onnx + plain-dict preprocessor.joblib")]
-  end
-
-  subgraph I["3. Inference Runtime — fti_pipelines.inference (--extra serve)"]
-    direction LR
-    API["FastAPI + ONNX Runtime (:8000)<br/>&amp; Batch Scorer CLI"] --> SINK["Online JSONL Sink &amp;<br/>Batch Parquet / JSON / HTML"]
-    API --> OBS["Prometheus (:9090) →<br/>Grafana (:3000) Golden Signals + ML"]
-  end
-
-  SHARED -. "enforced by import-linter" .-> F
-  SHARED -. "enforced by import-linter" .-> T
-  SHARED -. "enforced by import-linter" .-> I
-  VAL --> OFF
-  VAL -->|"real_time"| ON
-  OFF -->|"feast-data (:ro)"| READ
-  GATES -->|"register &amp; promote"| REG
-  REG -->|"champion_or_latest ONNX"| API
-  OFF -->|"feast-data (:ro) batch"| API
-  ON -->|"feast-data (:ro) online"| API
-```
+![Hand-drawn Excalidraw diagram of the FTI architecture showing three decoupled pipelines — Feature Pipeline with Airflow, Training Pipeline with LightGBM to ONNX and promotion gates, and Inference Pipeline with FastAPI real-time API and batch scorer — communicating strictly through the Feast Feature Store and MLflow 3 Model Registry, supported by end-to-end observability and governance](assets/media/fti-architecture.png)
+*High-level FTI architecture: three independent pipelines communicating only through Feast (Feature Store) and MLflow 3 (Model Registry), with observability and governance spanning the full lifecycle.*
 
 ---
 
@@ -87,7 +45,9 @@ All four `(store_type, domain)` pairs are registered centrally in `fti_pipelines
 | `batch / credit` | `@daily` · Offline Parquet | `credit_risk_batch` (`default_label`) | Batch + API (`feast_offline`) | `application_id`, `customer_id` |
 | `batch / fraud` | `@daily` · Offline Parquet | `fraud_batch` (`fraud_label`) | Batch + API (`feast_offline`) | `cc_num`, `customer_id` |
 | `batch / churn` | `@daily` · Offline Parquet | `churn_batch` (`churn_label`) | Batch + API (`feast_offline`) | `customer_id` |
-| `real_time / fraud` | `*/5 * * * *` · Parquet + SQLite Online | `fraud_online` (`fraud_label`) | Real-Time API (`feast_online`) | `cc_num`, `customer_id` |
+| `real_time / fraud` | `*/5 * * * *` (near real-time micro-batch) · Parquet + SQLite Online | `fraud_online` (`fraud_label`) | Online API (`feast_online`, ~10 ms) | `cc_num`, `customer_id` |
+
+> **Serving latency vs. feature freshness:** `fraud_online` serves low-latency online predictions (~10 ms via FastAPI + ONNX Runtime + Feast Online Store), while online feature freshness is near real-time (5-minute Airflow micro-batch materialization) rather than sub-second streaming.
 
 ---
 
