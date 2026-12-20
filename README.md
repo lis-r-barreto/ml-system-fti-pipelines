@@ -45,7 +45,9 @@ All four `(store_type, domain)` pairs are registered centrally in `fti_pipelines
 | `batch / credit` | `@daily` · Offline Parquet | `credit_risk_batch` (`default_label`) | Batch + API (`feast_offline`) | `application_id`, `customer_id` |
 | `batch / fraud` | `@daily` · Offline Parquet | `fraud_batch` (`fraud_label`) | Batch + API (`feast_offline`) | `cc_num`, `customer_id` |
 | `batch / churn` | `@daily` · Offline Parquet | `churn_batch` (`churn_label`) | Batch + API (`feast_offline`) | `customer_id` |
-| `real_time / fraud` | `*/5 * * * *` · Parquet + SQLite Online | `fraud_online` (`fraud_label`) | Real-Time API (`feast_online`) | `cc_num`, `customer_id` |
+| `real_time / fraud` | `*/5 * * * *` (near real-time micro-batch) · Parquet + SQLite Online | `fraud_online` (`fraud_label`) | Online API (`feast_online`, ~10 ms) | `cc_num`, `customer_id` |
+
+> **Serving latency vs. feature freshness:** `fraud_online` serves low-latency online predictions (~10 ms via FastAPI + ONNX Runtime + Feast Online Store), while online feature freshness is near real-time (5-minute Airflow micro-batch materialization) rather than sub-second streaming.
 
 ---
 
